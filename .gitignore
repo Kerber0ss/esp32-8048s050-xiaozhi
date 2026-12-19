@@ -9,6 +9,7 @@ sdkconfig.old
 sdkconfig
 dependencies.lock
 .env
+.env.*
 releases/
 main/assets/lang_config.h
 main/mmap_generate_emoji.h
@@ -18,3 +19,8 @@ main/mmap_generate_emoji.h
 *.bin
 mmap_generate_*.h
 .clangd
+
+# Local project references
+/doc/reference/hardware/
+/doc/reference/images/
+/doc/reference/field-terminal/
