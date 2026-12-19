@@ -1,22 +1,26 @@
-# Голосовой терминал ESP32-8048S050C
+# ESP32-8048S050C Voice Terminal
 
-Проект **Kerber0ss**. Прошивка для 5-дюймовой сенсорной панели Guition/Sunton на ESP32-S3. Первая цель — запустить разговор с голосовым помощником Xiaozhi и показывать на экране распознанную речь и ответ.
+English · [Русский](README_ru.md)
 
-## Состояние проекта
+A firmware project by **Kerber0ss** for the 5-inch Guition/Sunton touchscreen board with an ESP32-S3. The first milestone is a voice conversation with XiaoZhi, with the speech transcript and reply shown on the display.
 
-Подготовлены план, схемы подключения и описание голосового тракта. Следующий этап — сверить ревизию платы, подтвердить объём flash и сделать резервную копию текущей прошивки Field Terminal. Затем предстоят отдельные проверки экрана и тача, звука и голосовой связи. Установочного образа для ESP32-8048S050C пока нет.
+## Project status
 
-После первого рабочего разговора в плане — локальная веб-панель, подключение к своему серверу, интернет-радио с голосовым сохранением станций и погода.
+The development plan, wiring reference, and audio design are in place. The next step is to identify the board revision, confirm the flash size, and back up the current Field Terminal firmware. Screen and touch, audio, and voice connectivity will be tested in that order. An installable firmware image for the ESP32-8048S050C is not yet available.
 
-## Документация
+Later milestones include a local web interface, support for a self-hosted server, internet radio with voice-controlled station saving, and weather.
 
-- [План разработки и критерии приёмки](doc/plan.md)
-- [Плата, дисплей, тач и подключение звука](doc/hardware.md)
-- [Контрольная сборка и подключение Xiaozhi](doc/xiaozhi.md)
-- [Все документы проекта](doc/README.md)
+## Documentation
 
-Для сборки нужен ESP-IDF 6.0.1 или новее. Рекомендуемая ветка SDK — `release/v6.1`. Точная ревизия указана в [инструкции по контрольной сборке](doc/xiaozhi.md#контрольная-сборка-до-реализации).
+The detailed project notes are in Russian.
 
-## Исходная база
+- [Development plan and acceptance criteria](doc/plan.md)
+- [Board, display, touch, and audio wiring](doc/hardware.md)
+- [Reference build and XiaoZhi integration](doc/xiaozhi.md)
+- [Documentation index](doc/README.md)
 
-Прошивка разрабатывается на основе XiaoZhi ESP32 v2.6.0. В Git сохранены коммиты и авторство исходного проекта. [XiaoZhi ESP32 v2.6.0](https://github.com/78/xiaozhi-esp32/tree/v2.6.0) · [Лицензия MIT](LICENSE)
+Building requires ESP-IDF 6.0.1 or newer. The recommended SDK branch is `release/v6.1`. The reference build records the exact [ESP-IDF revision](doc/xiaozhi.md#контрольная-сборка-до-реализации).
+
+## Upstream and license
+
+The firmware is based on XiaoZhi ESP32 v2.6.0. This repository preserves the upstream Git history and attribution. [XiaoZhi ESP32 v2.6.0](https://github.com/78/xiaozhi-esp32/tree/v2.6.0) · [MIT license](LICENSE)
