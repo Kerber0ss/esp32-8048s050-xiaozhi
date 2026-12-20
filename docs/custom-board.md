@@ -334,7 +334,7 @@ elseif(CONFIG_BOARD_TYPE_MY_CUSTOM_BOARD)
     set(BOARD_DIR "my-custom-board")
     set(BUILTIN_TEXT_FONT font_puhui_basic_20_4)     # pick a font for the display
     set(BUILTIN_ICON_FONT font_awesome_20_4)
-    set(DEFAULT_EMOJI_COLLECTION twemoji_64)         // optional, for emoji display
+    set(DEFAULT_EMOJI_COLLECTION twemoji_64)         # optional, for emoji display
 ```
 
 **Font and emoji guidance**:

@@ -6,7 +6,7 @@ A firmware project by **Kerber0ss** for the 5-inch Guition/Sunton touchscreen bo
 
 ## Project status
 
-The development plan, wiring reference, and audio design are in place. The target board has a GT911 touch controller, 16 MiB of flash, and 8 MiB of PSRAM. The Field Terminal factory image is available for recovery. Screen and touch, audio, and voice connectivity will be tested in that order. An installable firmware image for the ESP32-8048S050C is not yet available.
+The development plan, wiring reference, and audio design are in place. The target board has a GT911 touch controller, 16 MiB of flash, and 8 MiB of PSRAM. Screen and touch, audio, and voice connectivity will be tested in that order. An installable firmware image for the ESP32-8048S050C is not yet available.
 
 Later milestones include a local web interface, support for a self-hosted server, internet radio with voice-controlled station saving, and weather.
 

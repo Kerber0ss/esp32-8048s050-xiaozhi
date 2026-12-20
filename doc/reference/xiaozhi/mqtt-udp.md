@@ -342,9 +342,8 @@ The base `Protocol` class provides timeout detection:
 
 ### 8.3 Anti-replay
 
-- Monotonically increasing sequence numbers.
-- Stale packets are dropped.
-- Timestamps are validated.
+- The receiver drops duplicate and older packets based on their sequence numbers.
+- The receiver copies the decoded timestamp into the audio packet as metadata.
 
 ---
 

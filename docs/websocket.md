@@ -179,7 +179,7 @@ WebSocket text frames carry JSON. The most common `"type"` values and their sema
      ```
 
 3. **Abort**
-   - Aborts the current TTS playback or the voice channel.
+   - Requests cancellation of the current TTS reply over the existing WebSocket.
    - Example:
      ```json
      {
@@ -357,11 +357,14 @@ The device state machine is defined in [`main/device_state.h`](../main/device_st
 3. **Listening -> Speaking**
    - Server sends `{"type":"tts","state":"start"}`; the device stops sending mic audio and plays incoming TTS.
 
-4. **Speaking -> Idle**
-   - Server sends `{"type":"tts","state":"stop"}`. When auto-continue is enabled the device transitions back to Listening; otherwise it returns to Idle.
+4. **Speaking -> Idle or Listening** (TTS stop)
+   - When the server sends `{"type":"tts","state":"stop"}` while the device is Speaking, the application enters Idle in manual-stop mode and Listening in other modes.
 
-5. **Listening / Speaking -> Idle** (abort)
-   - `SendAbortSpeaking(...)` or `CloseAudioChannel()` interrupts the session and closes the WebSocket.
+5. **Cancelling the current reply**
+   - `SendAbortSpeaking(...)` sends an `abort` JSON message over the existing WebSocket. The application handles playback and state transitions separately.
+
+6. **Listening / Speaking -> Idle** (audio channel closed)
+   - `CloseAudioChannel()` tears down the WebSocket. The application schedules the transition to Idle when it receives the audio-channel-closed callback.
 
 ### 6.3 Auto-mode state diagram
 
@@ -379,8 +382,8 @@ stateDiagram
   kDeviceStateConnecting --> kDeviceStateListening: Connection succeeded
   kDeviceStateListening --> kDeviceStateSpeaking: TTS start
   kDeviceStateSpeaking --> kDeviceStateListening: TTS stop
-  kDeviceStateListening --> kDeviceStateIdle: Manual abort
-  kDeviceStateSpeaking --> kDeviceStateIdle: Auto stop
+  kDeviceStateListening --> kDeviceStateIdle: Audio channel closed
+  kDeviceStateSpeaking --> kDeviceStateIdle: Audio channel closed
   kDeviceStateStarting --> kDeviceStateAudioTesting: Factory audio test
   kDeviceStateStarting --> kDeviceStateFatalError: Fatal error
 ```
@@ -402,7 +405,7 @@ stateDiagram
   kDeviceStateIdle --> kDeviceStateListening: Start listening
   kDeviceStateListening --> kDeviceStateIdle: Stop listening
   kDeviceStateIdle --> kDeviceStateSpeaking: Start speaking
-  kDeviceStateSpeaking --> kDeviceStateIdle: Stop speaking
+  kDeviceStateSpeaking --> kDeviceStateIdle: TTS stop or audio channel closed
 ```
 
 ---

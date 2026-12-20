@@ -1,6 +1,6 @@
 # Источники и офлайн-материалы
 
-Дата проверки 20 декабря 2026. Документы и примеры в `reference/` сохранены в исходном виде. Технические выводы и план находятся уровнем выше. Архивы сторонних проектов и заводские утилиты в рабочий каталог не переносились целиком.
+Дата проверки 20 декабря 2026. Материалы в `reference/` взяты из указанных ниже источников. В копиях руководств Custom board, WebSocket и MQTT+UDP исправлены пример CMake и описания поведения прошивки. Технические выводы и план находятся уровнем выше. Архивы сторонних проектов и заводские утилиты в рабочий каталог не переносились целиком.
 
 ## Плата и компоненты
 
@@ -29,5 +29,7 @@
 | [Field Terminal](https://github.com/RobCoMeerkat/Field-Terminal-Mk.II/tree/bc37518a0688cfa2412c756650bc2f6daa97b44f) | Электроника, механика и схема прежнего подключения. Репозиторий содержит текст инструкции и модели корпуса. Образ v1.6.1 взят из [официального релиза автора](https://github.com/RobCoMeerkat/Field-Terminal-Mk.II/releases/tag/v1.6.1). `reference/field-terminal/Field-Terminal-v1.6.1-full-factory.bin` и `reference/field-terminal/LICENSE` сохранены для восстановления. |
 | [ZerGint firmware](https://github.com/ZerGint/aiXiaozhiFNK0104/tree/a020da6d1795bfbaa96e76ea2ce7d514e673dec8) | Исходники 1.3.13, [лицензии по файлам](https://github.com/ZerGint/aiXiaozhiFNK0104/blob/a020da6d1795bfbaa96e76ea2ce7d514e673dec8/LICENSING.md), [видео](https://www.youtube.com/watch?v=AE4J7ackZRg), [технические выводы](zergint.md). |
 | [ZerGint](https://github.com/ZerGint/flasher/tree/d819b5ee72d80d5891a74d3ca834938a9ff75b63) | [Описание версии S3](https://zergint.github.io/flasher/about-s3.html), [прошивальщик](https://zergint.github.io/flasher/), [лицензии компонентов](https://zergint.github.io/flasher/licenses/). Референс пользовательских возможностей. |
+
+Field Terminal — текущая тестовая прошивка платы. Заводской образ пригодится, если потребуется вернуть её к заводскому состоянию. Локальный файл проверен по данным релиза. Проверка записи и запуска этого образа на стенде остаётся отдельной задачей, если понадобится восстановление.
 
 SHA-256 оригинального образа Field Terminal v1.6.1, сверенный с GitHub Releases, — `cb73bc7052e79557782a16d5666ce6ad8519a92765f3b367bca42233619eaf1a`. Его размер 16 777 216 байт.
