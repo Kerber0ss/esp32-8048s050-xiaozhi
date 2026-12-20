@@ -1,26 +1,52 @@
 # ESP32-8048S050C Voice Terminal
 
-English · [Русский](README_ru.md)
+Personal firmware for the 5-inch Sunton ESP32-8048S050C touchscreen board, built on the XiaoZhi ESP32 voice assistant.
 
-A firmware project by **Kerber0ss** for the 5-inch Guition/Sunton touchscreen board with an ESP32-S3. The first milestone is a voice conversation with XiaoZhi, with the speech transcript and reply shown on the display.
+## About
 
-## Project status
+The project turns the board into a voice terminal: speak to it, see the recognized speech on the screen, and get a spoken reply with text. It is developed for one specific board, the Sunton ESP32-8048S050C (ESP32-S3).
 
-The development plan, wiring reference, and audio design are in place. The target board has a GT911 touch controller, 16 MiB of flash, and 8 MiB of PSRAM. The [diagnostic build](main/boards/sunton/esp32-8048s050c/README.md) exercises the screen, touch, brightness, and passive Wi-Fi scanning. Audio and voice connectivity are the next milestones.
+## Hardware
 
-Later milestones include a local web interface, support for a self-hosted server, internet radio with voice-controlled station saving, and weather.
+- **Board:** Sunton ESP32-8048S050C, ESP32-S3-WROOM-1 N16R8 (16 MiB flash, 8 MiB PSRAM)
+- **Display:** 5-inch IPS, 800 × 480, ST7262 RGB565 parallel interface
+- **Touch:** Goodix GT911 capacitive touch controller
+- **Audio out:** NS4168 I2S amplifier with a speaker on connector P6
+- **Connectivity:** Wi-Fi and Bluetooth LE
+- **Microphone (planned):** INMP441 I2S microphone
 
-## Documentation
+## Current status
 
-The detailed project notes are in Russian.
+- Diagnostic build for the screen, touch input, backlight brightness and passive Wi-Fi scanning.
+- Speaker diagnostics with a short 500 Hz test tone and quiet idle state.
+- Next step: microphone capture and a full Xiaozhi voice conversation profile with on-screen text.
 
-- [Development plan and acceptance criteria](doc/plan.md)
-- [Board, display, touch, and audio wiring](doc/hardware.md)
-- [Reference build and XiaoZhi integration](doc/xiaozhi.md)
-- [Documentation index](doc/README.md)
+## Project structure
 
-Building requires ESP-IDF 6.0.1 or newer. The recommended SDK branch is `release/v6.1`. The reference build records the exact [ESP-IDF revision](doc/xiaozhi.md#контрольная-сборка-до-реализации).
+- `main/boards/sunton/esp32-8048s050c/` — the only supported board profile and its variants
+- `main/` — application, audio, display, protocols and board abstraction code
+- `scripts/` — build and asset tooling
 
-## Upstream and license
+## Build
 
-The first commit imports the XiaoZhi ESP32 v2.6.0 source snapshot with its original copyright and license notices. Its upstream revision is `4de00ae`. This personal fork keeps and supports only the Sunton ESP32-8048S050C board; board implementations for other hardware were removed. [XiaoZhi ESP32 v2.6.0](https://github.com/78/xiaozhi-esp32/tree/v2.6.0) · [MIT license](LICENSE)
+Requires ESP-IDF 6.0.1 or newer; `release/v6.1` is recommended.
+
+```sh
+source /path/to/esp-idf/export.sh
+
+# Display, touch, brightness and Wi-Fi diagnostics
+python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-diag --language ru-RU --wake-word disabled
+
+# Speaker tone test
+python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-speaker-test --language ru-RU --wake-word disabled
+```
+
+Host-side tests:
+
+```sh
+python3 -m unittest discover -s scripts/tests
+```
+
+## License
+
+MIT. Based on the open-source [XiaoZhi ESP32](https://github.com/78/xiaozhi-esp32) project (v2.6.0); original copyright and license notices are preserved in this repository.
