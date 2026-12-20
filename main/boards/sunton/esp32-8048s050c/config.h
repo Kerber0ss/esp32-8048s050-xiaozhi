@@ -6,7 +6,7 @@
 namespace sunton {
 constexpr int kWidth = 800;
 constexpr int kHeight = 480;
-constexpr int kPclkHz = 12000000;
+constexpr int kPclkHz = 16000000;
 constexpr gpio_num_t kHsync = GPIO_NUM_39;
 constexpr gpio_num_t kVsync = GPIO_NUM_41;
 constexpr gpio_num_t kDataEnable = GPIO_NUM_40;
@@ -16,6 +16,9 @@ constexpr gpio_num_t kTouchSda = GPIO_NUM_19;
 constexpr gpio_num_t kTouchScl = GPIO_NUM_20;
 constexpr gpio_num_t kTouchReset = GPIO_NUM_38;
 constexpr gpio_num_t kTouchInterrupt = GPIO_NUM_18;
+constexpr gpio_num_t kSpeakerBclk = GPIO_NUM_0;
+constexpr gpio_num_t kSpeakerWordSelect = GPIO_NUM_18;
+constexpr gpio_num_t kSpeakerData = GPIO_NUM_17;
 
 // RGB565 D0 through D15, in bus order.
 constexpr gpio_num_t kRgbData[] = {GPIO_NUM_8,  GPIO_NUM_3,  GPIO_NUM_46, GPIO_NUM_9,

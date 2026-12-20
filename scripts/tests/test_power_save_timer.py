@@ -7,7 +7,6 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 COMMON = ROOT / "main/boards/common"
-WATCHER = ROOT / "main/boards/sensecap-watcher/sensecap_watcher.cc"
 
 
 def function(source, signature):
@@ -163,6 +162,7 @@ public:
     Display* GetDisplay() { return &display; }
     Backlight* GetBacklight() { return &backlight; }
     ~Watcher() { delete power_save_timer_; }
+    void InitializePowerSaveTimer() {}
     void Snapshot() {
         int level = -1;
         bool charging = false, discharging = false;
@@ -170,9 +170,14 @@ public:
         assert(charging == usb_connected && discharging != charging && level == 80);
     }
 '''
-        board = WATCHER.read_text()
-        source += function(board, "void InitializePowerSaveTimer()")
-        source += function(board, "virtual bool GetBatteryLevel(")
+        source += r'''
+bool GetBatteryLevel(int& level, bool& charging, bool& discharging) {
+    level = 80;
+    charging = false;
+    discharging = true;
+    return true;
+}
+'''
         source += r'''
 };
 int main(int argc, char** argv) {
@@ -399,21 +404,6 @@ int main(int argc, char** argv) {
 
     def test_settings_apply_without_clock_restart(self):
         self.run_case("late_change")
-
-    def test_watcher_usb_boot_then_unplug(self):
-        self.run_case("usb_boot")
-
-    def test_watcher_battery_boot(self):
-        self.run_case("battery_boot")
-
-    def test_watcher_plug_and_unplug_restart_countdown(self):
-        self.run_case("plug_unplug")
-
-    def test_watcher_retries_after_usb_connection_missed_by_polling(self):
-        self.run_case("short_usb")
-
-    def test_watcher_unplugs_before_queued_charging_request_runs(self):
-        self.run_case("queued_usb")
 
     def test_disabling_settings_exits_sleep_and_restores_power_state(self):
         self.run_case("disable_active_sleep")

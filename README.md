@@ -23,4 +23,4 @@ Building requires ESP-IDF 6.0.1 or newer. The recommended SDK branch is `release
 
 ## Upstream and license
 
-The first commit imports the XiaoZhi ESP32 v2.6.0 source snapshot with its original copyright and license notices. Its upstream revision is `4de00ae`. [XiaoZhi ESP32 v2.6.0](https://github.com/78/xiaozhi-esp32/tree/v2.6.0) · [MIT license](LICENSE)
+The first commit imports the XiaoZhi ESP32 v2.6.0 source snapshot with its original copyright and license notices. Its upstream revision is `4de00ae`. This personal fork keeps and supports only the Sunton ESP32-8048S050C board; board implementations for other hardware were removed. [XiaoZhi ESP32 v2.6.0](https://github.com/78/xiaozhi-esp32/tree/v2.6.0) · [MIT license](LICENSE)

@@ -53,7 +53,12 @@ class ReleaseTests(unittest.TestCase):
         variants = manifest["variants"]
         self.assertEqual(manifest["firmware_count"], len(variants))
         self.assertEqual(manifest["board_count"], len({v["board"] for v in variants}))
-        self.assertIn("esp32s31", {v["target"] for v in variants})
+        self.assertEqual({v["board"] for v in variants}, {"sunton/esp32-8048s050c"})
+        self.assertEqual({v["target"] for v in variants}, {"esp32s3"})
+        self.assertEqual(
+            {v["full_name"] for v in variants},
+            {"sunton-esp32-8048s050c-diag", "sunton-esp32-8048s050c-speaker-test"},
+        )
         self.assertTrue(all(not v["full_name"].endswith("-ci") for v in variants))
         self.assertEqual(len({v["full_name"] for v in variants}), len(variants))
 

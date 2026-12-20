@@ -5,6 +5,10 @@
 #include <cstring>
 
 #include <driver/i2c_master.h>
+#ifdef CONFIG_SUNTON_DIAG_SPEAKER
+#include <driver/i2s_std.h>
+#include <cmath>
+#endif
 #include <driver/ledc.h>
 #include <esp_event.h>
 #include <esp_flash.h>
@@ -74,7 +78,7 @@ void ShowStartupPattern(esp_lcd_panel_handle_t panel) {
 
 lv_display_t* InitializeDisplay() {
     esp_lcd_rgb_panel_config_t rgb = {};
-    rgb.clk_src = LCD_CLK_SRC_DEFAULT;
+    rgb.clk_src = LCD_CLK_SRC_PLL240M;
     rgb.timings.pclk_hz = kPclkHz;
     rgb.timings.h_res = kWidth;
     rgb.timings.v_res = kHeight;
@@ -119,10 +123,14 @@ lv_display_t* InitializeDisplay() {
 }
 
 esp_err_t InitializeTouch(lv_display_t* display) {
+#ifdef CONFIG_SUNTON_DIAG_SPEAKER
+    // GPIO18 is the I2S LRCLK in the speaker-test variant and is already parked low.
+#else
     // R17 may connect INT to GPIO18. Leave the pin high impedance either way.
     ESP_ERROR_CHECK(gpio_reset_pin(kTouchInterrupt));
     ESP_ERROR_CHECK(gpio_set_direction(kTouchInterrupt, GPIO_MODE_INPUT));
     ESP_ERROR_CHECK(gpio_set_pull_mode(kTouchInterrupt, GPIO_FLOATING));
+#endif
 
     ESP_ERROR_CHECK(gpio_reset_pin(kTouchReset));
     ESP_ERROR_CHECK(gpio_set_level(kTouchReset, 0));
@@ -223,6 +231,135 @@ void OnTouch(lv_event_t* event) {
     }
 }
 
+#ifdef CONFIG_SUNTON_DIAG_SPEAKER
+constexpr int kSpeakerSampleRate = 16000;
+
+void ParkSpeakerPins() {
+    constexpr gpio_num_t pins[] = {kSpeakerBclk, kSpeakerWordSelect, kSpeakerData};
+    for (gpio_num_t pin : pins) {
+        ESP_ERROR_CHECK(gpio_reset_pin(pin));
+        ESP_ERROR_CHECK(gpio_set_level(pin, 0));
+        ESP_ERROR_CHECK(gpio_set_pull_mode(pin, GPIO_FLOATING));
+        ESP_ERROR_CHECK(gpio_set_direction(pin, GPIO_MODE_OUTPUT));
+    }
+}
+
+esp_err_t WriteSpeakerTest(i2s_chan_handle_t tx) {
+    constexpr int kBlock = 128;
+    constexpr int kLead = 16 * kBlock;
+    constexpr int kTone = 32 * kBlock;
+    constexpr int kRamp = 2 * kBlock;
+    constexpr int kTotal = 2 * kLead + kTone;
+    constexpr float kPhaseStep = 6.283185307f * 500 / kSpeakerSampleRate;
+    constexpr int kPeak = 512;
+    int16_t samples[2 * kBlock];
+
+    for (int offset = 0; offset < kTotal; offset += kBlock) {
+        for (int i = 0; i < kBlock; ++i) {
+            const int frame = offset + i - kLead;
+            int16_t sample = 0;
+            if (frame >= 0 && frame < kTone) {
+                const int ramp = std::min({frame, kTone - 1 - frame, kRamp});
+                sample = static_cast<int16_t>(kPeak * std::sin(kPhaseStep * frame) * ramp / kRamp);
+            }
+            samples[2 * i] = samples[2 * i + 1] = sample;
+        }
+        size_t written = 0;
+        const esp_err_t result = i2s_channel_write(tx, samples, sizeof(samples), &written, 100);
+        if (result != ESP_OK || written != sizeof(samples)) {
+            return result != ESP_OK ? result : ESP_FAIL;
+        }
+    }
+    return ESP_OK;
+}
+
+esp_err_t WriteSpeakerSilence(i2s_chan_handle_t tx) {
+    constexpr int kBlock = 128;
+    constexpr int kBlocks = 16;
+    int16_t samples[2 * kBlock] = {};
+    for (int i = 0; i < kBlocks; ++i) {
+        size_t written = 0;
+        const esp_err_t result = i2s_channel_write(tx, samples, sizeof(samples), &written, 100);
+        if (result != ESP_OK || written != sizeof(samples)) {
+            return result != ESP_OK ? result : ESP_FAIL;
+        }
+    }
+    return ESP_OK;
+}
+
+esp_err_t RunSpeakerOutput(bool tone) {
+    i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+    channel.dma_desc_num = 4;
+    channel.dma_frame_num = 128;
+    channel.auto_clear_after_cb = true;
+    i2s_chan_handle_t tx = nullptr;
+    esp_err_t result = i2s_new_channel(&channel, &tx, nullptr);
+    if (result != ESP_OK) {
+        return result;
+    }
+    const i2s_std_config_t format = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(kSpeakerSampleRate),
+        .slot_cfg =
+            I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg =
+            {
+                .mclk = I2S_GPIO_UNUSED,
+                .bclk = kSpeakerBclk,
+                .ws = kSpeakerWordSelect,
+                .dout = kSpeakerData,
+                .din = I2S_GPIO_UNUSED,
+            },
+    };
+    result = i2s_channel_init_std_mode(tx, &format);
+    if (result == ESP_OK) {
+        result = i2s_channel_enable(tx);
+    }
+    if (result == ESP_OK) {
+        result = tone ? WriteSpeakerTest(tx) : WriteSpeakerSilence(tx);
+        const esp_err_t stopped = i2s_channel_disable(tx);
+        if (result == ESP_OK) {
+            result = stopped;
+        }
+    }
+    const esp_err_t deleted = i2s_del_channel(tx);
+    ParkSpeakerPins();
+    return result == ESP_OK ? deleted : result;
+}
+
+void RunSpeakerTest(void* context) {
+    auto* label = static_cast<lv_obj_t*>(context);
+    while (true) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const esp_err_t result = RunSpeakerOutput(true);
+        ESP_LOGI(kTag, "Speaker test: %s", esp_err_to_name(result));
+        lvgl_port_lock(0);
+        lv_label_set_text(label, result == ESP_OK ? "Play tone again" : "I2S failed");
+        lvgl_port_unlock();
+        ulTaskNotifyTake(pdTRUE, 0);
+    }
+}
+
+void AddSpeakerControl(lv_obj_t* screen) {
+    auto* button = lv_button_create(screen);
+    lv_obj_align(button, LV_ALIGN_CENTER, 0, 46);
+    auto* label = lv_label_create(button);
+    lv_label_set_text(label, "Play quiet tone");
+    lv_obj_center(label);
+    TaskHandle_t task = nullptr;
+    if (xTaskCreate(RunSpeakerTest, "sunton_tone", 3072, label, 2, &task) != pdPASS) {
+        lv_label_set_text(label, "Speaker test unavailable");
+        lv_obj_add_state(button, LV_STATE_DISABLED);
+        return;
+    }
+    lv_obj_add_event_cb(
+        button,
+        [](lv_event_t* event) {
+            xTaskNotifyGive(static_cast<TaskHandle_t>(lv_event_get_user_data(event)));
+        },
+        LV_EVENT_CLICKED, task);
+}
+#endif
+
 lv_obj_t* CreateScreen(lv_display_t* display, esp_err_t touch_result) {
     lv_obj_t* screen = lv_display_get_screen_active(display);
     lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
@@ -246,6 +383,10 @@ lv_obj_t* CreateScreen(lv_display_t* display, esp_err_t touch_result) {
                                                           : "GT911 unavailable. See UART.");
     lv_obj_add_event_cb(screen, OnTouch, LV_EVENT_PRESSED, coordinates);
     lv_obj_add_event_cb(screen, OnTouch, LV_EVENT_PRESSING, coordinates);
+
+#ifdef CONFIG_SUNTON_DIAG_SPEAKER
+    AddSpeakerControl(screen);
+#endif
 
     auto* brightness = lv_label_create(screen);
     lv_label_set_text(brightness, "Brightness");
@@ -344,6 +485,13 @@ public:
             ESP_LOGE(kTag, "Expected an N16R8 module");
             return;
         }
+
+#ifdef CONFIG_SUNTON_DIAG_SPEAKER
+        // Clock zero samples once so the NS4168 leaves its noisy power-on idle state.
+        ParkSpeakerPins();
+        const esp_err_t idle = RunSpeakerOutput(false);
+        ESP_LOGI(kTag, "Speaker idle mute: %s", esp_err_to_name(idle));
+#endif
 
         auto* display = InitializeDisplay();
         if (display == nullptr) {

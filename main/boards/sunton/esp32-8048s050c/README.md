@@ -17,6 +17,27 @@ The installer uses the XiaoZhi 16 MiB layout. See the [installation and
 recovery plan](../../../../doc/plan.md#установка-и-откат) for the initial USB
 installation. Use this build only as a local diagnostic image.
 
+## Optional speaker test
+
+The V1.3 bench board has an NS4168 at U4. With the USB connector above the
+speaker connector as in the bench photo, the right signal pad on P6 is VoP
+through L5 and the left is VoN through L6. Connect the speaker across those
+two pads with the board unpowered. Neither pad goes to ground.
+
+Build the separate speaker-test variant:
+
+```sh
+python scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-speaker-test --language ru-RU --wake-word disabled
+```
+
+This uses GPIO0 for BCLK, GPIO18 for LRCLK and GPIO17 for SDATA. GPIO18 must
+be disconnected from GT911 INT. On the diagnostic screen, tap **Play quiet
+tone** to send one short, low-level 500 Hz tone in both I²S slots. Avoid
+pressing BOOT while the tone plays because BOOT and BCLK share GPIO0. At startup
+the firmware clocks a short block of zero samples through I²S and then drives
+GPIO0/17/18 low; the same parking happens after each tone. This puts the NS4168
+into its quiet state instead of leaving it idling with clock but no data.
+
 ## Bench check
 
 - Before installing, disconnect external peripherals, remove the microSD card,
@@ -39,9 +60,15 @@ and the panel timing.
 
 On the V1.3 N16R8 board, the full USB installation verified successfully. UART0
 reported 16 MiB of flash, 8 MiB of PSRAM, a passing startup memory test, and a
-GT911 at `0x5D`. The diagnostic screen initialized at 800 × 480 with a 12 MHz
-pixel clock. After a reset, both the raw RGB bars and the LVGL grid and controls
-were visible on the board. UART0 recorded touches in the center and near each
-corner. A passive Wi-Fi scan completed and reported four access points.
-At 5 kHz PWM the backlight went dark below roughly 65–70% on this board.
-At 500 Hz it stayed visible across the complete 10–100% slider range.
+GT911 at `0x5D`. The diagnostic screen initialized at 800 × 480. After a reset,
+both the raw RGB bars and the LVGL grid and controls were visible on the board.
+UART0 recorded touches in the center and near each corner. A passive Wi-Fi scan
+completed and reported four access points. At 5 kHz PWM the backlight went dark
+below roughly 65–70% on this board. At 500 Hz it stayed visible across the
+complete 10–100% slider range.
+
+With 12 MHz PCLK from `LCD_CLK_SRC_DEFAULT`, a cold power cycle left the ST7262
+cycling full-screen white, red, blue, and green fields; UART showed normal boot
+and LCD initialization. The panel's built-in demo mode engages at low pixel
+clock. Moving the pixel clock to 16 MHz from `LCD_CLK_SRC_PLL240M` restored the
+diagnostic UI after flashing and resetting, with the speaker connected.

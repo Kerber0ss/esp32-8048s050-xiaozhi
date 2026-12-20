@@ -423,11 +423,14 @@ def _sdkconfig_assignments(options: list[str]) -> dict[str, str]:
 def _kconfig_choice(
     name: str,
     kconfig_path: Path = Path("main/Kconfig.projbuild"),
-) -> dict[str, Any]:
+    required: bool = True,
+) -> dict[str, Any] | None:
     """Read a named project choice without trying to reimplement Kconfig."""
     content = kconfig_path.read_text(encoding="utf-8")
     start = re.search(rf"^choice\s+{re.escape(name)}\s*$", content, re.MULTILINE)
     if not start:
+        if not required:
+            return None
         raise ValueError(f"Kconfig choice {name} was not found in {kconfig_path}")
     end = re.search(r"^endchoice\s*$", content[start.end():], re.MULTILINE)
     if not end:
@@ -456,11 +459,14 @@ def _kconfig_choice(
 def _kconfig_config_board_dependencies(
     symbol: str,
     kconfig_path: Path = Path("main/Kconfig.projbuild"),
+    required: bool = True,
 ) -> set[str]:
     """Return CONFIG_BOARD_TYPE_* names mentioned by one config entry."""
     content = kconfig_path.read_text(encoding="utf-8")
     start = re.search(rf"^\s*config\s+{re.escape(symbol)}\s*$", content, re.MULTILINE)
     if not start:
+        if not required:
+            return set()
         raise ValueError(f"Kconfig config {symbol} was not found in {kconfig_path}")
     remainder = content[start.end():]
     end = re.search(r"^\s*(?:config\s+|endchoice\s*$|endmenu\s*$)", remainder, re.MULTILINE)
@@ -508,8 +514,8 @@ def _build_option_definitions(
     display_symbols = set(re.findall(r"\bCONFIG_(?:OLED|LCD)_[A-Z0-9_]+\b", source))
     definitions: list[dict[str, Any]] = []
 
-    network_choice = _kconfig_choice("XIAOZHI_NETWORK_TYPE")
-    if board_config in network_choice["board_configs"]:
+    network_choice = _kconfig_choice("XIAOZHI_NETWORK_TYPE", required=False)
+    if network_choice and board_config in network_choice["board_configs"]:
         definitions.append({
             "key": "network_type",
             "type": "select",
@@ -525,8 +531,8 @@ def _build_option_definitions(
         })
 
     for choice_name in ("DISPLAY_OLED_TYPE", "DISPLAY_LCD_TYPE"):
-        choice = _kconfig_choice(choice_name)
-        if board_config not in choice["board_configs"]:
+        choice = _kconfig_choice(choice_name, required=False)
+        if choice is None or board_config not in choice["board_configs"]:
             continue
         # A shared Kconfig choice can contain panels that this board has not
         # implemented. Only expose models selected by its own source/config;
@@ -548,8 +554,8 @@ def _build_option_definitions(
 
     # Message styles are implemented by the color LCD display path. OLED and
     # no-display boards deliberately do not expose a selector that has no effect.
-    if re.search(r"\b[A-Za-z0-9_]*LcdDisplay\b", source):
-        style_choice = _kconfig_choice("DISPLAY_STYLE")
+    style_choice = _kconfig_choice("DISPLAY_STYLE", required=False)
+    if style_choice is not None and re.search(r"\b[A-Za-z0-9_]*LcdDisplay\b", source):
         emote_boards = _kconfig_config_board_dependencies("USE_EMOTE_MESSAGE_STYLE")
         style_choices = [
             {"value": "default", "label": "Default"},
@@ -577,7 +583,7 @@ def _build_option_definitions(
             },
         ))
 
-    aec_boards = _kconfig_config_board_dependencies("USE_DEVICE_AEC")
+    aec_boards = _kconfig_config_board_dependencies("USE_DEVICE_AEC", required=False)
     if board_config in aec_boards:
         definitions.append({
             "key": "aec_mode",
