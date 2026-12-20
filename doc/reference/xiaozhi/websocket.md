@@ -403,7 +403,7 @@ stateDiagram
   kDeviceStateConnecting --> kDeviceStateIdle: Connection failed
   kDeviceStateConnecting --> kDeviceStateListening: Connection succeeded
   kDeviceStateIdle --> kDeviceStateListening: Start listening
-  kDeviceStateListening --> kDeviceStateIdle: Stop listening
+  kDeviceStateListening --> kDeviceStateIdle: Stop listening or audio channel closed
   kDeviceStateIdle --> kDeviceStateSpeaking: Start speaking
   kDeviceStateSpeaking --> kDeviceStateIdle: TTS stop or audio channel closed
 ```

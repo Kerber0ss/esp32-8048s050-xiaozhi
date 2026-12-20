@@ -466,6 +466,9 @@ choice BOARD_TYPE
     config BOARD_TYPE_SPOTPEAR_ESP32_S3_1_54_MUMA
         bool "Spotpear ESP32-S3 1.54 MUMA"
         depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_SUNTON_ESP32_8048S050C
+        bool "Sunton ESP32-8048S050C diagnostics"
+        depends on IDF_TARGET_ESP32S3
     config BOARD_TYPE_SURFER_C3_1_14TFT
         bool "Surfer C3 1.14-inch TFT"
         depends on IDF_TARGET_ESP32C3

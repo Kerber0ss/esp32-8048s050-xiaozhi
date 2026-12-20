@@ -332,22 +332,22 @@ Open `main/CMakeLists.txt` and extend the board-type chain:
 ```cmake
 elseif(CONFIG_BOARD_TYPE_MY_CUSTOM_BOARD)
     set(BOARD_DIR "my-custom-board")
-    set(BUILTIN_TEXT_FONT font_puhui_basic_20_4)     # pick a font for the display
-    set(BUILTIN_ICON_FONT font_awesome_20_4)
-    set(DEFAULT_EMOJI_COLLECTION twemoji_64)         # optional, for emoji display
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)     # pick a font for the display
+    set(BUILTIN_ICON_FONT font_material_symbols_20_4)
+    set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)         # optional, for emoji display
 ```
 
 **Font and emoji guidance**:
 
 Pick a font size that matches the display resolution:
-- Small (128x64 OLED): `font_puhui_basic_14_1` / `font_awesome_14_1`
-- Small-medium (240x240): `font_puhui_basic_16_4` / `font_awesome_16_4`
-- Medium (240x320): `font_puhui_basic_20_4` / `font_awesome_20_4`
-- Large (480x320+): `font_puhui_basic_30_4` / `font_awesome_30_4`
+- Small (128x64 OLED): `font_noto_sans_basic_14_1` / `font_material_symbols_14_1`
+- Small-medium (240x240): `font_noto_sans_basic_16_4` / `font_material_symbols_16_4`
+- Medium (240x320): `font_noto_sans_basic_20_4` / `font_material_symbols_20_4`
+- Large (480x320+): `font_noto_sans_basic_30_4` / `font_material_symbols_30_4`
 
 Emoji collections:
-- `twemoji_32` - 32x32 pixels (small screens).
-- `twemoji_64` - 64x64 pixels (large screens).
+- `noto-color-emoji_32` - 32x32 pixels (small screens).
+- `noto-color-emoji_64` - 64x64 pixels (large screens).
 
 ### 5. Build and Flash
 
@@ -473,9 +473,9 @@ Set `BOARD_DIR` to the complete path relative to `main/boards/`:
 ```cmake
 elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_NANO)
     set(BOARD_DIR "waveshare/esp32-p4-nano")
-    set(BUILTIN_TEXT_FONT font_puhui_basic_30_4)
-    set(BUILTIN_ICON_FONT font_awesome_30_4)
-    set(DEFAULT_EMOJI_COLLECTION twemoji_64)
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_30_4)
+    set(BUILTIN_ICON_FONT font_material_symbols_30_4)
+    set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
 ```
 
 The build system loads sources from `main/boards/${BOARD_DIR}/` and reads the reported board type from that directory's `config.json`. If `config.json` or its top-level `type` is absent, the full `BOARD_DIR` with `/` replaced by `-` is used as the fallback type.
