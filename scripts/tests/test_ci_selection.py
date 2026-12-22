@@ -32,7 +32,7 @@ class CiSelectionTests(unittest.TestCase):
         self.assertEqual(
             {item["name"] for item in selected},
             {"esp32-8048s050c-diag", "esp32-8048s050c-speaker-test",
-             "esp32-8048s050c-mic-test"},
+             "esp32-8048s050c-mic-test", "esp32-8048s050c-voice"},
         )
         self.assertEqual({item["target"] for item in selected}, {"esp32s3"})
         self.assertEqual(
@@ -60,14 +60,14 @@ class CiSelectionTests(unittest.TestCase):
             self.variants, [f"main/boards/{board}/config.h"]
         )
         self.assertEqual(selected, [v for v in self.variants if v["board"] == board])
-        self.assertEqual(len(selected), 3)
+        self.assertEqual(len(selected), 4)
 
     def test_mixed_changes_preserve_nonrepresentative_boards_in_either_order(self):
         paths = ["main/application.cc", "main/boards/sunton/esp32-8048s050c/config.h"]
         for changes in (paths, list(reversed(paths))):
             with self.subTest(changes=changes):
                 selected = build._select_variants_for_changes(self.variants, changes)
-                self.assertEqual(len(selected), 3)
+                self.assertEqual(len(selected), 4)
 
     def test_representative_board_changes_do_not_duplicate_default_build(self):
         selected = build._select_variants_for_changes(
@@ -77,7 +77,7 @@ class CiSelectionTests(unittest.TestCase):
         self.assertEqual(
             sorted(v["name"] for v in selected),
             ["esp32-8048s050c-diag", "esp32-8048s050c-mic-test",
-             "esp32-8048s050c-speaker-test"],
+             "esp32-8048s050c-speaker-test", "esp32-8048s050c-voice"],
         )
 
     def test_changed_board_includes_all_its_variants(self):
@@ -88,7 +88,7 @@ class CiSelectionTests(unittest.TestCase):
         self.assertEqual(
             sorted(v["name"] for v in selected),
             ["esp32-8048s050c-diag", "esp32-8048s050c-mic-test",
-             "esp32-8048s050c-speaker-test"],
+             "esp32-8048s050c-speaker-test", "esp32-8048s050c-voice"],
         )
 
     def test_full_selection_includes_every_variant(self):

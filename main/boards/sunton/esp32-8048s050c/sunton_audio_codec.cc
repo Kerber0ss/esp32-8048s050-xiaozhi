@@ -1,0 +1,195 @@
+#include "sdkconfig.h"
+
+#ifdef CONFIG_SUNTON_VOICE
+
+#include "config.h"
+#include "sunton_audio_codec.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <iterator>
+
+#include <driver/gpio.h>
+#include <driver/i2s_std.h>
+#include <esp_log.h>
+
+namespace {
+constexpr char kTag[] = "SuntonAudio";
+constexpr int kMicWarmupSamples = 32000;  // 2 s at 16 kHz
+constexpr float kMicHpfAlpha = 0.97f;     // DC blocker, ~76 Hz at 16 kHz
+}  // namespace
+
+SuntonAudioCodec::SuntonAudioCodec(int input_sample_rate, int output_sample_rate) {
+    duplex_ = false;
+    input_reference_ = false;
+    input_sample_rate_ = input_sample_rate;
+    output_sample_rate_ = output_sample_rate;
+    input_channels_ = 1;
+    output_channels_ = 1;
+    input_gain_ = 1.0f;
+
+    // NS4168 speaker output: verified 16-bit stereo slots, sample duplicated in both slots.
+    i2s_chan_config_t tx_chan_cfg =
+        I2S_CHANNEL_DEFAULT_CONFIG(XIAOZHI_I2S_PORT(0), I2S_ROLE_MASTER);
+    tx_chan_cfg.dma_desc_num = AUDIO_CODEC_DMA_DESC_NUM;
+    tx_chan_cfg.dma_frame_num = AUDIO_CODEC_DMA_FRAME_NUM;
+    tx_chan_cfg.auto_clear_after_cb = true;
+    ESP_ERROR_CHECK(i2s_new_channel(&tx_chan_cfg, &tx_handle_, nullptr));
+
+    const i2s_std_config_t tx_cfg = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(static_cast<uint32_t>(output_sample_rate_)),
+        .slot_cfg =
+            I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg =
+            {
+                .mclk = I2S_GPIO_UNUSED,
+                .bclk = sunton::kSpeakerBclk,
+                .ws = sunton::kSpeakerWordSelect,
+                .dout = sunton::kSpeakerData,
+                .din = I2S_GPIO_UNUSED,
+                .invert_flags =
+                    {
+                        .mclk_inv = false,
+                        .bclk_inv = false,
+                        .ws_inv = false,
+                    },
+            },
+    };
+    ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &tx_cfg));
+    ESP_ERROR_CHECK(i2s_channel_enable(tx_handle_));
+
+    // Clock zero samples so the NS4168 leaves its noisy power-on idle state, then keep the
+    // channel running: auto_clear_after_cb keeps sending zeros until audio is queued.
+    int16_t silence[2 * 128] = {};
+    for (int i = 0; i < 16; ++i) {
+        size_t written = 0;
+        ESP_ERROR_CHECK(i2s_channel_write(tx_handle_, silence, sizeof(silence), &written, 1000));
+    }
+    ESP_LOGI(kTag, "NS4168 I2S0 at %d Hz ready", output_sample_rate_);
+
+    // INMP441 microphone input: 32-bit Philips slot, 16 kHz, mono/left, upper 24 bits valid.
+    i2s_chan_config_t rx_chan_cfg =
+        I2S_CHANNEL_DEFAULT_CONFIG(XIAOZHI_I2S_PORT(1), I2S_ROLE_MASTER);
+    rx_chan_cfg.dma_desc_num = AUDIO_CODEC_DMA_DESC_NUM;
+    rx_chan_cfg.dma_frame_num = AUDIO_CODEC_DMA_FRAME_NUM;
+    ESP_ERROR_CHECK(i2s_new_channel(&rx_chan_cfg, nullptr, &rx_handle_));
+
+    i2s_std_config_t rx_cfg = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(static_cast<uint32_t>(input_sample_rate_)),
+        .slot_cfg =
+            I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO),
+        .gpio_cfg =
+            {
+                .mclk = I2S_GPIO_UNUSED,
+                .bclk = sunton::kMicSck,
+                .ws = sunton::kMicWordSelect,
+                .dout = I2S_GPIO_UNUSED,
+                .din = sunton::kMicData,
+                .invert_flags =
+                    {
+                        .mclk_inv = false,
+                        .bclk_inv = false,
+                        .ws_inv = false,
+                    },
+            },
+    };
+    rx_cfg.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
+    rx_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
+    rx_cfg.slot_cfg.ws_width = 32;
+    ESP_ERROR_CHECK(i2s_channel_init_std_mode(rx_handle_, &rx_cfg));
+    ESP_ERROR_CHECK(i2s_channel_enable(rx_handle_));
+
+    i2s_chan_info_t info = {};
+    if (i2s_channel_get_info(rx_handle_, &info) == ESP_OK) {
+        ESP_LOGI(kTag, "INMP441 I2S1 at %d Hz, bclk=%lu Hz", input_sample_rate_,
+                 static_cast<unsigned long>(info.bclk_hz));
+    }
+
+    // Keep the microphone clock continuous and discard the startup drift once.
+    int32_t warmup[128];
+    int discarded = 0;
+    while (discarded < kMicWarmupSamples) {
+        const int want =
+            std::min(static_cast<int>(std::size(warmup)), kMicWarmupSamples - discarded);
+        size_t bytes_read = 0;
+        ESP_ERROR_CHECK(
+            i2s_channel_read(rx_handle_, warmup, want * sizeof(int32_t), &bytes_read, 1000));
+        discarded += bytes_read / sizeof(int32_t);
+    }
+    ESP_LOGI(kTag, "INMP441 warmup complete (%d samples)", discarded);
+}
+
+SuntonAudioCodec::~SuntonAudioCodec() {
+    if (rx_handle_ != nullptr) {
+        i2s_channel_disable(rx_handle_);
+        i2s_del_channel(rx_handle_);
+        rx_handle_ = nullptr;
+    }
+    if (tx_handle_ != nullptr) {
+        i2s_channel_disable(tx_handle_);
+        i2s_del_channel(tx_handle_);
+        tx_handle_ = nullptr;
+    }
+}
+
+int SuntonAudioCodec::Read(int16_t* dest, int samples) {
+    std::lock_guard<std::mutex> lock(data_if_mutex_);
+    if (rx_handle_ == nullptr || samples <= 0) {
+        return 0;
+    }
+    read_buffer_.resize(samples);
+    size_t bytes_read = 0;
+    const esp_err_t result = i2s_channel_read(rx_handle_, read_buffer_.data(),
+                                              samples * sizeof(int32_t), &bytes_read, 1000);
+    if (result != ESP_OK) {
+        ESP_LOGW(kTag, "INMP441 read failed: %s", esp_err_to_name(result));
+        return 0;
+    }
+    const int count = static_cast<int>(bytes_read / sizeof(int32_t));
+    for (int i = 0; i < count; ++i) {
+        const int32_t raw = read_buffer_[i] >> 8;
+        const float fx = static_cast<float>(raw);
+        if (hpf_first_) {
+            hpf_prev_in_ = fx;
+            hpf_first_ = false;
+        }
+        const float filtered = fx - hpf_prev_in_ + kMicHpfAlpha * hpf_state_;
+        hpf_prev_in_ = fx;
+        hpf_state_ = filtered;
+        float out = filtered / 256.0f;  // 24-bit to signed 16-bit
+        if (input_gain_ > 0.0f) {
+            out *= input_gain_;
+        }
+        out = std::clamp(out, -32768.0f, 32767.0f);
+        dest[i] = static_cast<int16_t>(std::lround(out));
+    }
+    return count;
+}
+
+int SuntonAudioCodec::Write(const int16_t* data, int samples) {
+    std::lock_guard<std::mutex> lock(data_if_mutex_);
+    if (tx_handle_ == nullptr || samples <= 0) {
+        return 0;
+    }
+    write_buffer_.resize(samples * 2);
+    const int volume = std::clamp(output_volume_, 0, 100);
+    const int64_t volume_factor = static_cast<int64_t>(volume) * volume;  // /10000
+    for (int i = 0; i < samples; ++i) {
+        int32_t scaled =
+            static_cast<int32_t>(static_cast<int64_t>(data[i]) * volume_factor / 10000);
+        scaled = std::clamp<int32_t>(scaled, -32768, 32767);
+        write_buffer_[2 * i] = static_cast<int16_t>(scaled);
+        write_buffer_[2 * i + 1] = static_cast<int16_t>(scaled);
+    }
+    size_t written = 0;
+    const esp_err_t result = i2s_channel_write(
+        tx_handle_, write_buffer_.data(), write_buffer_.size() * sizeof(int16_t), &written, 1000);
+    if (result != ESP_OK) {
+        ESP_LOGW(kTag, "NS4168 write failed: %s", esp_err_to_name(result));
+        return 0;
+    }
+    return static_cast<int>(written / (2 * sizeof(int16_t)));
+}
+
+#endif  // CONFIG_SUNTON_VOICE

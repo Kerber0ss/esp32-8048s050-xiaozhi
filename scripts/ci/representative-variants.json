@@ -17,6 +17,11 @@
       "board": "sunton/esp32-8048s050c",
       "name": "esp32-8048s050c-mic-test",
       "reason": "INMP441 I2S capture diagnostic for the target board"
+    },
+    {
+      "board": "sunton/esp32-8048s050c",
+      "name": "esp32-8048s050c-voice",
+      "reason": "Full XiaoZhi voice profile with display, touch and NS4168/INMP441 audio"
     }
   ]
 }
