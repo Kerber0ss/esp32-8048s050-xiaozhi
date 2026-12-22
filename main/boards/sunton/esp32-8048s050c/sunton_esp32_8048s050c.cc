@@ -366,9 +366,10 @@ void AddSpeakerControl(lv_obj_t* screen) {
 #ifdef CONFIG_SUNTON_DIAG_MIC
 constexpr int kMicSampleRate = 16000;
 constexpr int kMicRecordSamples = kMicSampleRate * 3;
-constexpr int kMicWarmupSamples = kMicSampleRate * 3 / 10;
+constexpr int kMicWarmupSamples = kMicSampleRate * 2;
 constexpr int kMicBlock = 128;
 constexpr double kMicFullScale = 8388608.0;
+constexpr float kMicHpfAlpha = 0.95f;
 
 struct MicStats {
     uint32_t samples = 0;
@@ -381,7 +382,7 @@ struct MicStats {
     int16_t dbfs_tenths = -1200;
 };
 
-esp_err_t RunMicCapture(MicStats* stats) {
+esp_err_t InitMicChannel(i2s_chan_handle_t* out) {
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
     channel.dma_desc_num = 4;
     channel.dma_frame_num = kMicBlock;
@@ -392,7 +393,7 @@ esp_err_t RunMicCapture(MicStats* stats) {
     }
 
     // 32-bit Philips slot with mono/left reception: the INMP441 puts its 24-bit
-    // sample in the upper bits, and the pull-up fills the remaining low bits.
+    // sample in the upper bits, the remaining low bits are pulled up.
     i2s_std_config_t format = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(kMicSampleRate),
         .slot_cfg =
@@ -416,86 +417,103 @@ esp_err_t RunMicCapture(MicStats* stats) {
     format.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
     format.slot_cfg.ws_width = 32;
 
-    bool enabled = false;
     result = i2s_channel_init_std_mode(rx, &format);
     if (result == ESP_OK) {
         result = i2s_channel_enable(rx);
-        enabled = result == ESP_OK;
     }
+    if (result != ESP_OK) {
+        i2s_del_channel(rx);
+        return result;
+    }
+    i2s_chan_info_t info = {};
+    if (i2s_channel_get_info(rx, &info) == ESP_OK) {
+        ESP_LOGI(kTag, "INMP441 I2S: bclk_hz=%lu sclk_hz=%lu",
+                 static_cast<unsigned long>(info.bclk_hz),
+                 static_cast<unsigned long>(info.sclk_hz));
+    }
+    *out = rx;
+    return ESP_OK;
+}
 
+esp_err_t DiscardMicSamples(i2s_chan_handle_t rx, int samples) {
     int32_t raw[kMicBlock];
-    if (result == ESP_OK) {
-        int discarded = 0;
-        while (discarded < kMicWarmupSamples) {
-            const int want = std::min(kMicBlock, kMicWarmupSamples - discarded);
-            size_t bytes_read = 0;
-            result = i2s_channel_read(rx, raw, want * sizeof(int32_t), &bytes_read, 1000);
-            if (result != ESP_OK || bytes_read != want * sizeof(int32_t)) {
-                result = result != ESP_OK ? result : ESP_ERR_TIMEOUT;
-                break;
-            }
-            discarded += want;
+    int discarded = 0;
+    while (discarded < samples) {
+        const int want = std::min(kMicBlock, samples - discarded);
+        size_t bytes_read = 0;
+        const esp_err_t result =
+            i2s_channel_read(rx, raw, want * sizeof(int32_t), &bytes_read, 1000);
+        if (result != ESP_OK) {
+            return result;
         }
-        if (result == ESP_OK) {
-            ESP_LOGI(kTag, "INMP441 warmup: %d samples (%d ms)", discarded,
-                     discarded * 1000 / kMicSampleRate);
+        if (bytes_read != want * sizeof(int32_t)) {
+            return ESP_ERR_TIMEOUT;
         }
+        discarded += want;
     }
+    return ESP_OK;
+}
 
+esp_err_t CaptureMic(i2s_chan_handle_t rx, MicStats* stats) {
+    int32_t raw[kMicBlock];
+    int64_t raw_sum = 0;
+    double sum_sq = 0.0;
+    int32_t peak = 0;
+    int32_t min_value = 0x7fffffff;
+    int32_t max_value = -0x7fffffff - 1;
+    uint32_t clipped = 0;
+    float hpf_prev_in = 0.0f;
+    float hpf_state = 0.0f;
+    bool first = true;
+    int captured = 0;
+    esp_err_t result = ESP_OK;
+    while (captured < kMicRecordSamples) {
+        const int want = std::min(kMicBlock, kMicRecordSamples - captured);
+        size_t bytes_read = 0;
+        result = i2s_channel_read(rx, raw, want * sizeof(int32_t), &bytes_read, 1000);
+        if (result != ESP_OK || bytes_read != want * sizeof(int32_t)) {
+            result = result != ESP_OK ? result : ESP_ERR_TIMEOUT;
+            break;
+        }
+        for (int i = 0; i < want; ++i) {
+            const int32_t raw_sample = raw[i] >> 8;
+            const float fx = static_cast<float>(raw_sample);
+            if (first) {
+                hpf_prev_in = fx;
+                first = false;
+            }
+            const float filtered = fx - hpf_prev_in + kMicHpfAlpha * hpf_state;
+            hpf_prev_in = fx;
+            hpf_state = filtered;
+            const int32_t sample = static_cast<int32_t>(std::lround(filtered));
+            sum_sq += static_cast<double>(filtered) * static_cast<double>(filtered);
+            const int32_t magnitude = sample < 0 ? -sample : sample;
+            peak = std::max(peak, magnitude);
+            min_value = std::min(min_value, sample);
+            max_value = std::max(max_value, sample);
+            raw_sum += raw_sample;
+            if (raw_sample >= 8388607 || raw_sample <= -8388608) {
+                ++clipped;
+            }
+        }
+        captured += want;
+    }
     if (result == ESP_OK) {
-        int64_t sum = 0;
-        double sum_sq = 0.0;
-        int32_t peak = 0;
-        int32_t min_value = 0;
-        int32_t max_value = 0;
-        uint32_t clipped = 0;
-        int captured = 0;
-        while (captured < kMicRecordSamples) {
-            const int want = std::min(kMicBlock, kMicRecordSamples - captured);
-            size_t bytes_read = 0;
-            result = i2s_channel_read(rx, raw, want * sizeof(int32_t), &bytes_read, 1000);
-            if (result != ESP_OK || bytes_read != want * sizeof(int32_t)) {
-                result = result != ESP_OK ? result : ESP_ERR_TIMEOUT;
-                break;
-            }
-            for (int i = 0; i < want; ++i) {
-                const int32_t sample = raw[i] >> 8;
-                sum += sample;
-                sum_sq += static_cast<double>(sample) * static_cast<double>(sample);
-                const int32_t magnitude = sample < 0 ? -sample : sample;
-                peak = std::max(peak, magnitude);
-                min_value = std::min(min_value, sample);
-                max_value = std::max(max_value, sample);
-                if (sample >= 8388607 || sample <= -8388608) {
-                    ++clipped;
-                }
-            }
-            captured += want;
-        }
-        if (result == ESP_OK) {
-            const double mean = static_cast<double>(sum) / captured;
-            const double rms = std::sqrt(sum_sq / captured);
-            stats->samples = static_cast<uint32_t>(captured);
-            stats->rms = static_cast<uint32_t>(std::lround(rms));
-            stats->peak = peak;
-            stats->min = min_value;
-            stats->max = max_value;
-            stats->dc = static_cast<int32_t>(std::lround(mean));
-            stats->clipped = clipped;
-            stats->dbfs_tenths = rms > 0.0 ? static_cast<int16_t>(std::lround(
-                                                 20.0 * std::log10(rms / kMicFullScale) * 10.0))
-                                           : -1200;
-        }
+        const double mean = static_cast<double>(raw_sum) / captured;
+        const double rms = std::sqrt(sum_sq / captured);
+        stats->samples = static_cast<uint32_t>(captured);
+        stats->rms = static_cast<uint32_t>(std::lround(rms));
+        stats->peak = peak;
+        stats->min = min_value;
+        stats->max = max_value;
+        stats->dc = static_cast<int32_t>(std::lround(mean));
+        stats->clipped = clipped;
+        stats->dbfs_tenths =
+            rms > 0.0
+                ? static_cast<int16_t>(std::lround(20.0 * std::log10(rms / kMicFullScale) * 10.0))
+                : -1200;
     }
-
-    if (enabled) {
-        const esp_err_t stopped = i2s_channel_disable(rx);
-        if (result == ESP_OK) {
-            result = stopped;
-        }
-    }
-    const esp_err_t deleted = i2s_del_channel(rx);
-    return result == ESP_OK ? deleted : result;
+    return result;
 }
 
 void SetMicStatus(lv_obj_t* label, const char* text) {
@@ -506,11 +524,29 @@ void SetMicStatus(lv_obj_t* label, const char* text) {
 
 void RunMicTestTask(void* context) {
     auto* status = static_cast<lv_obj_t*>(context);
+    i2s_chan_handle_t rx = nullptr;
+    esp_err_t result = InitMicChannel(&rx);
+    if (result != ESP_OK) {
+        ESP_LOGE(kTag, "INMP441 init failed: %s", esp_err_to_name(result));
+        SetMicStatus(status, "Mic init failed");
+        return;
+    }
+    SetMicStatus(status, "INMP441: warming up");
+    result = DiscardMicSamples(rx, kMicWarmupSamples);
+    ESP_LOGI(kTag, "INMP441 warmup: %d samples (%d ms): %s", kMicWarmupSamples,
+             kMicWarmupSamples * 1000 / kMicSampleRate, esp_err_to_name(result));
+    if (result != ESP_OK) {
+        SetMicStatus(status, "Mic warmup failed");
+        i2s_channel_disable(rx);
+        i2s_del_channel(rx);
+        return;
+    }
+    SetMicStatus(status, "INMP441: tap Record");
     while (true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         SetMicStatus(status, "Recording 3 s - speak now");
         MicStats stats;
-        const esp_err_t result = RunMicCapture(&stats);
+        result = CaptureMic(rx, &stats);
         char text[192];
         if (result == ESP_OK) {
             const int abs_db = stats.dbfs_tenths < 0 ? -stats.dbfs_tenths : stats.dbfs_tenths;
@@ -546,7 +582,7 @@ void AddMicControl(lv_obj_t* screen) {
 
     auto* status = lv_label_create(screen);
     lv_obj_set_style_text_align(status, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(status, "INMP441: tap Record");
+    lv_label_set_text(status, "INMP441: starting");
     lv_obj_align(status, LV_ALIGN_CENTER, 0, 112);
 
     TaskHandle_t task = nullptr;
@@ -562,6 +598,7 @@ void AddMicControl(lv_obj_t* screen) {
         },
         LV_EVENT_CLICKED, task);
 }
+
 #endif
 
 lv_obj_t* CreateScreen(lv_display_t* display, esp_err_t touch_result) {

@@ -58,12 +58,20 @@ python scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-mic-test -
 ```
 
 At startup the firmware still clocks one zero block through the NS4168 and parks
-the speaker pins. Tap **Record 3 s** and speak; the firmware then captures the
-INMP441 on I2S port 1 as 32-bit Philips slots, 16 kHz mono/left, discards the
-first 300 ms (the microphone needs 2^18 SCK clocks after power-up), keeps the
-upper 24 bits (`raw >> 8`) and reports RMS, peak, DC offset, clipping and dBFS
-on the screen and in UART. The left slot must be used because L/R is grounded.
-P2 pin 1 is GT911 SDA and stays unconnected.
+the speaker pins. It then starts I2S port 1 once as 32-bit Philips slots, 16 kHz
+mono/left, waits 2 seconds while showing **INMP441: warming up**, and keeps the
+clock running for the lifetime of the test. On the V1.3 bench, restarting I2S
+for every capture with only 300 ms of warmup left a large low-frequency drift
+(raw RMS about `-21 dBFS` even in silence); a continuous clock and 2 s warmup
+brought silence down to about `-51 dBFS` raw and `-74 dBFS` after the DC blocker.
+
+Tap **Record 3 s** once the label changes to **INMP441: tap Record** and speak.
+The firmware keeps the upper 24 bits (`raw >> 8`), applies a first-order
+high-pass DC blocker (`alpha = 0.95`) before RMS/peak/dBFS, counts clipping on
+the raw 24-bit samples, and reports RMS, peak, raw DC offset, clipping and dBFS
+on the screen and in UART. On the bench, a 3 s speech capture gave RMS `88711`
+(`-39.5 dBFS`), peak `771967`, clipping `0`. The left slot must be used because
+L/R is grounded. P2 pin 1 is GT911 SDA and stays unconnected.
 
 ## Bench check
 
