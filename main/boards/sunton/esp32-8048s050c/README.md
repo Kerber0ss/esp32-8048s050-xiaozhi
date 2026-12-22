@@ -73,6 +73,46 @@ on the screen and in UART. On the bench, a 3 s speech capture gave RMS `88711`
 (`-39.5 dBFS`), peak `771967`, clipping `0`. The left slot must be used because
 L/R is grounded. P2 pin 1 is GT911 SDA and stays unconnected.
 
+## Voice profile
+
+The full XiaoZhi application uses the same display, touch, backlight and audio
+hardware. Build the separate variant with the wake word disabled for the first
+on-screen conversation test:
+
+```sh
+python scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice --language ru-RU --wake-word disabled
+```
+
+The first installation must flash `build/merged-binary.bin` at `0x0` because the
+voice profile needs the generated assets partition. The app starts the
+NS4168 on I2S0 at 24 kHz (16-bit stereo slots, GPIO0/18/17, volume scaling
+in software) and the INMP441 on I2S1 at 16 kHz (32-bit Philips slots,
+mono/left, GPIO11/12/13, continuous clock with 2 s warmup and a DC blocker).
+Both I2S clocks stay running: the speaker channel keeps sending zeros via
+`auto_clear_after_cb`, and the microphone channel avoids the startup drift
+measured on the bench. The microphone is converted from 24-bit to signed
+16-bit with a 76 Hz high-pass filter. A transparent full-screen overlay
+toggles the conversation on touch (`ToggleChatState`). The first boot enters
+the Wi-Fi configuration AP (`Xiaozhi-XXXX`) at `http://192.168.4.1`.
+
+The configuration portal uses the local override in
+`third_party/esp-wifi-connect` (`override_path` in `main/idf_component.yml`): it
+serves the portal page for captive-portal probe paths (`/hotspot-detect.html`,
+`/generate_204`, unknown GET paths), stops the periodic Wi-Fi scan that stalled
+the AP in APSTA mode, and fixes the AP channel to 6.
+
+RGB panel and Wi-Fi share PSRAM bandwidth and the flash cache on ESP32-S3.
+The working combination on this board is `bounce_buffer_size_px = 800 * 20`,
+`CONFIG_SPIRAM_XIP_FROM_PSRAM=y`, 64 KB data cache, and the Wi-Fi/LWIP IRAM
+options. Do not enable `CONFIG_LCD_RGB_ISR_IRAM_SAFE`: with it, the IRAM bounce
+buffer ISR keeps running during NVS/flash writes and accesses the PSRAM frame
+buffer while the external memory cache is disabled, causing a Cache error panic.
+
+Verified on the V1.3 bench: Wi-Fi configuration (portal opens automatically on
+the phone), OTA check as `2.6.0`, activation code shown/spoken, and after
+binding the device hears speech, answers through the NS4168 speaker, and shows
+listening/speaking status and chat text on screen.
+
 ## Bench check
 
 - Before installing, disconnect external peripherals, remove the microSD card,

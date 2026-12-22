@@ -145,6 +145,11 @@ config SUNTON_DIAG_MIC
     depends on BOARD_TYPE_SUNTON_ESP32_8048S050C
     default n
 
+config SUNTON_VOICE
+    bool "Enable the Sunton full XiaoZhi voice application"
+    depends on BOARD_TYPE_SUNTON_ESP32_8048S050C
+    default n
+
 choice DISPLAY_STYLE
     prompt "Select display style"
     default USE_DEFAULT_MESSAGE_STYLE

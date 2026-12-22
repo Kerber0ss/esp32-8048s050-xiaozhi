@@ -34,7 +34,7 @@ class VersionTests(unittest.TestCase):
             self.assertEqual(
                 set(names),
                 {"sunton-esp32-8048s050c-diag", "sunton-esp32-8048s050c-speaker-test",
-                 "sunton-esp32-8048s050c-mic-test"},
+                 "sunton-esp32-8048s050c-mic-test", "sunton-esp32-8048s050c-voice"},
             )
             self.assertEqual(len(names), len(set(names)))
             for variant in variants:

@@ -1,3 +1,7 @@
+#include "sdkconfig.h"
+
+#ifndef CONFIG_SUNTON_VOICE
+
 #include "config.h"
 #include "wifi_board.h"
 
@@ -762,3 +766,5 @@ extern "C" void app_main() {
     // voice application or open its settings, assets, or update paths.
     SuntonEsp328048s050c::RunDiagnostics();
 }
+
+#endif  // CONFIG_SUNTON_VOICE

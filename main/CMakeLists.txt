@@ -96,8 +96,10 @@ if(CONFIG_BOARD_TYPE_SUNTON_ESP32_8048S050C)
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
     set(BUILTIN_ICON_FONT font_material_symbols_20_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_32)
-    # The board supplies a local diagnostic entry point.
-    list(REMOVE_ITEM SOURCES "main.cc")
+    if(NOT CONFIG_SUNTON_VOICE)
+        # Diagnostic variants supply a local entry point instead of the full application.
+        list(REMOVE_ITEM SOURCES "main.cc")
+    endif()
 endif()
 
 if(NOT BOARD_DIR AND NOT CMAKE_BUILD_EARLY_EXPANSION)
