@@ -107,6 +107,13 @@ class CiSelectionTests(unittest.TestCase):
         for paths in ([], ["README.md", "docs/custom-board.md"]):
             self.assertEqual(build._select_variants_for_changes(self.variants, paths), [])
 
+    def test_workflow_does_not_run_on_pull_requests(self):
+        workflow = (ROOT / ".github/workflows/build.yml").read_text()
+        trigger = workflow.split("on:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("push:", trigger)
+        self.assertIn("workflow_dispatch:", trigger)
+        self.assertNotIn("pull_request:", trigger)
+
     def test_missing_duplicate_and_invalid_option_entries_fail(self):
         invalid = copy.deepcopy(self.manifest)
         invalid["variants"][0]["name"] = "removed-variant"
