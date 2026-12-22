@@ -13,13 +13,14 @@ The project turns the board into a voice terminal: speak to it, see the recogniz
 - **Touch:** Goodix GT911 capacitive touch controller
 - **Audio out:** NS4168 I2S amplifier with a speaker on connector P6
 - **Connectivity:** Wi-Fi and Bluetooth LE
-- **Microphone (planned):** INMP441 I2S microphone
+- **Microphone:** INMP441 I2S microphone on P2/P4 (GPIO11 SCK, GPIO12 WS, GPIO13 SD)
 
 ## Current status
 
 - Diagnostic build for the screen, touch input, backlight brightness and passive Wi-Fi scanning.
 - Speaker diagnostics with a short 500 Hz test tone and quiet idle state.
-- Next step: microphone capture and a full Xiaozhi voice conversation profile with on-screen text.
+- Microphone diagnostic: 32-bit Philips I2S capture at 16 kHz (24-bit data in the left slot), 3-second record with RMS, peak, DC and clipping readout.
+- Next step: a full Xiaozhi voice conversation profile with on-screen text.
 
 ## Project structure
 
@@ -39,6 +40,9 @@ python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-diag --la
 
 # Speaker tone test
 python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-speaker-test --language ru-RU --wake-word disabled
+
+# INMP441 microphone capture test
+python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-mic-test --language ru-RU --wake-word disabled
 ```
 
 Host-side tests:

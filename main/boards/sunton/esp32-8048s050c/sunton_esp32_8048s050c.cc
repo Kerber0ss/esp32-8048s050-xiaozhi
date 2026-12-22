@@ -5,9 +5,10 @@
 #include <cstring>
 
 #include <driver/i2c_master.h>
-#ifdef CONFIG_SUNTON_DIAG_SPEAKER
+#if defined(CONFIG_SUNTON_DIAG_SPEAKER) || defined(CONFIG_SUNTON_DIAG_MIC)
 #include <driver/i2s_std.h>
 #include <cmath>
+#include <cstdio>
 #endif
 #include <driver/ledc.h>
 #include <esp_event.h>
@@ -123,8 +124,8 @@ lv_display_t* InitializeDisplay() {
 }
 
 esp_err_t InitializeTouch(lv_display_t* display) {
-#ifdef CONFIG_SUNTON_DIAG_SPEAKER
-    // GPIO18 is the I2S LRCLK in the speaker-test variant and is already parked low.
+#if defined(CONFIG_SUNTON_DIAG_SPEAKER) || defined(CONFIG_SUNTON_DIAG_MIC)
+    // GPIO18 is used by the speaker path and is already parked low.
 #else
     // R17 may connect INT to GPIO18. Leave the pin high impedance either way.
     ESP_ERROR_CHECK(gpio_reset_pin(kTouchInterrupt));
@@ -231,7 +232,7 @@ void OnTouch(lv_event_t* event) {
     }
 }
 
-#ifdef CONFIG_SUNTON_DIAG_SPEAKER
+#if defined(CONFIG_SUNTON_DIAG_SPEAKER) || defined(CONFIG_SUNTON_DIAG_MIC)
 constexpr int kSpeakerSampleRate = 16000;
 
 void ParkSpeakerPins() {
@@ -326,6 +327,7 @@ esp_err_t RunSpeakerOutput(bool tone) {
     return result == ESP_OK ? deleted : result;
 }
 
+#ifdef CONFIG_SUNTON_DIAG_SPEAKER
 void RunSpeakerTest(void* context) {
     auto* label = static_cast<lv_obj_t*>(context);
     while (true) {
@@ -348,6 +350,208 @@ void AddSpeakerControl(lv_obj_t* screen) {
     TaskHandle_t task = nullptr;
     if (xTaskCreate(RunSpeakerTest, "sunton_tone", 3072, label, 2, &task) != pdPASS) {
         lv_label_set_text(label, "Speaker test unavailable");
+        lv_obj_add_state(button, LV_STATE_DISABLED);
+        return;
+    }
+    lv_obj_add_event_cb(
+        button,
+        [](lv_event_t* event) {
+            xTaskNotifyGive(static_cast<TaskHandle_t>(lv_event_get_user_data(event)));
+        },
+        LV_EVENT_CLICKED, task);
+}
+#endif
+#endif
+
+#ifdef CONFIG_SUNTON_DIAG_MIC
+constexpr int kMicSampleRate = 16000;
+constexpr int kMicRecordSamples = kMicSampleRate * 3;
+constexpr int kMicWarmupSamples = kMicSampleRate * 3 / 10;
+constexpr int kMicBlock = 128;
+constexpr double kMicFullScale = 8388608.0;
+
+struct MicStats {
+    uint32_t samples = 0;
+    uint32_t rms = 0;
+    int32_t peak = 0;
+    int32_t min = 0;
+    int32_t max = 0;
+    int32_t dc = 0;
+    uint32_t clipped = 0;
+    int16_t dbfs_tenths = -1200;
+};
+
+esp_err_t RunMicCapture(MicStats* stats) {
+    i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+    channel.dma_desc_num = 4;
+    channel.dma_frame_num = kMicBlock;
+    i2s_chan_handle_t rx = nullptr;
+    esp_err_t result = i2s_new_channel(&channel, nullptr, &rx);
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    // 32-bit Philips slot with mono/left reception: the INMP441 puts its 24-bit
+    // sample in the upper bits, and the pull-up fills the remaining low bits.
+    i2s_std_config_t format = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(kMicSampleRate),
+        .slot_cfg =
+            I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO),
+        .gpio_cfg =
+            {
+                .mclk = I2S_GPIO_UNUSED,
+                .bclk = kMicSck,
+                .ws = kMicWordSelect,
+                .dout = I2S_GPIO_UNUSED,
+                .din = kMicData,
+                .invert_flags =
+                    {
+                        .mclk_inv = false,
+                        .bclk_inv = false,
+                        .ws_inv = false,
+                    },
+            },
+    };
+    format.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
+    format.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
+    format.slot_cfg.ws_width = 32;
+
+    bool enabled = false;
+    result = i2s_channel_init_std_mode(rx, &format);
+    if (result == ESP_OK) {
+        result = i2s_channel_enable(rx);
+        enabled = result == ESP_OK;
+    }
+
+    int32_t raw[kMicBlock];
+    if (result == ESP_OK) {
+        int discarded = 0;
+        while (discarded < kMicWarmupSamples) {
+            const int want = std::min(kMicBlock, kMicWarmupSamples - discarded);
+            size_t bytes_read = 0;
+            result = i2s_channel_read(rx, raw, want * sizeof(int32_t), &bytes_read, 1000);
+            if (result != ESP_OK || bytes_read != want * sizeof(int32_t)) {
+                result = result != ESP_OK ? result : ESP_ERR_TIMEOUT;
+                break;
+            }
+            discarded += want;
+        }
+        if (result == ESP_OK) {
+            ESP_LOGI(kTag, "INMP441 warmup: %d samples (%d ms)", discarded,
+                     discarded * 1000 / kMicSampleRate);
+        }
+    }
+
+    if (result == ESP_OK) {
+        int64_t sum = 0;
+        double sum_sq = 0.0;
+        int32_t peak = 0;
+        int32_t min_value = 0;
+        int32_t max_value = 0;
+        uint32_t clipped = 0;
+        int captured = 0;
+        while (captured < kMicRecordSamples) {
+            const int want = std::min(kMicBlock, kMicRecordSamples - captured);
+            size_t bytes_read = 0;
+            result = i2s_channel_read(rx, raw, want * sizeof(int32_t), &bytes_read, 1000);
+            if (result != ESP_OK || bytes_read != want * sizeof(int32_t)) {
+                result = result != ESP_OK ? result : ESP_ERR_TIMEOUT;
+                break;
+            }
+            for (int i = 0; i < want; ++i) {
+                const int32_t sample = raw[i] >> 8;
+                sum += sample;
+                sum_sq += static_cast<double>(sample) * static_cast<double>(sample);
+                const int32_t magnitude = sample < 0 ? -sample : sample;
+                peak = std::max(peak, magnitude);
+                min_value = std::min(min_value, sample);
+                max_value = std::max(max_value, sample);
+                if (sample >= 8388607 || sample <= -8388608) {
+                    ++clipped;
+                }
+            }
+            captured += want;
+        }
+        if (result == ESP_OK) {
+            const double mean = static_cast<double>(sum) / captured;
+            const double rms = std::sqrt(sum_sq / captured);
+            stats->samples = static_cast<uint32_t>(captured);
+            stats->rms = static_cast<uint32_t>(std::lround(rms));
+            stats->peak = peak;
+            stats->min = min_value;
+            stats->max = max_value;
+            stats->dc = static_cast<int32_t>(std::lround(mean));
+            stats->clipped = clipped;
+            stats->dbfs_tenths = rms > 0.0 ? static_cast<int16_t>(std::lround(
+                                                 20.0 * std::log10(rms / kMicFullScale) * 10.0))
+                                           : -1200;
+        }
+    }
+
+    if (enabled) {
+        const esp_err_t stopped = i2s_channel_disable(rx);
+        if (result == ESP_OK) {
+            result = stopped;
+        }
+    }
+    const esp_err_t deleted = i2s_del_channel(rx);
+    return result == ESP_OK ? deleted : result;
+}
+
+void SetMicStatus(lv_obj_t* label, const char* text) {
+    ESP_ERROR_CHECK(lvgl_port_lock(0) ? ESP_OK : ESP_FAIL);
+    lv_label_set_text(label, text);
+    lvgl_port_unlock();
+}
+
+void RunMicTestTask(void* context) {
+    auto* status = static_cast<lv_obj_t*>(context);
+    while (true) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        SetMicStatus(status, "Recording 3 s - speak now");
+        MicStats stats;
+        const esp_err_t result = RunMicCapture(&stats);
+        char text[192];
+        if (result == ESP_OK) {
+            const int abs_db = stats.dbfs_tenths < 0 ? -stats.dbfs_tenths : stats.dbfs_tenths;
+            std::snprintf(text, sizeof(text),
+                          "RMS %lu  Peak %ld  DC %ld\nLevel %s%d.%d dBFS  Clip %lu",
+                          static_cast<unsigned long>(stats.rms), static_cast<long>(stats.peak),
+                          static_cast<long>(stats.dc), stats.dbfs_tenths < 0 ? "-" : "",
+                          abs_db / 10, abs_db % 10, static_cast<unsigned long>(stats.clipped));
+            ESP_LOGI(
+                kTag,
+                "INMP441 capture: samples=%lu rms=%lu peak=%ld min=%ld max=%ld dc=%ld clip=%lu "
+                "dbfs=%s%d.%d",
+                static_cast<unsigned long>(stats.samples), static_cast<unsigned long>(stats.rms),
+                static_cast<long>(stats.peak), static_cast<long>(stats.min),
+                static_cast<long>(stats.max), static_cast<long>(stats.dc),
+                static_cast<unsigned long>(stats.clipped), stats.dbfs_tenths < 0 ? "-" : "",
+                abs_db / 10, abs_db % 10);
+        } else {
+            std::snprintf(text, sizeof(text), "Mic capture failed: %s", esp_err_to_name(result));
+            ESP_LOGE(kTag, "INMP441 capture failed: %s", esp_err_to_name(result));
+        }
+        SetMicStatus(status, text);
+        ulTaskNotifyTake(pdTRUE, 0);
+    }
+}
+
+void AddMicControl(lv_obj_t* screen) {
+    auto* button = lv_button_create(screen);
+    lv_obj_align(button, LV_ALIGN_CENTER, 0, 46);
+    auto* label = lv_label_create(button);
+    lv_label_set_text(label, "Record 3 s");
+    lv_obj_center(label);
+
+    auto* status = lv_label_create(screen);
+    lv_obj_set_style_text_align(status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(status, "INMP441: tap Record");
+    lv_obj_align(status, LV_ALIGN_CENTER, 0, 112);
+
+    TaskHandle_t task = nullptr;
+    if (xTaskCreate(RunMicTestTask, "sunton_mic", 4096, status, 2, &task) != pdPASS) {
+        lv_label_set_text(status, "Mic test unavailable");
         lv_obj_add_state(button, LV_STATE_DISABLED);
         return;
     }
@@ -386,6 +590,8 @@ lv_obj_t* CreateScreen(lv_display_t* display, esp_err_t touch_result) {
 
 #ifdef CONFIG_SUNTON_DIAG_SPEAKER
     AddSpeakerControl(screen);
+#elif defined(CONFIG_SUNTON_DIAG_MIC)
+    AddMicControl(screen);
 #endif
 
     auto* brightness = lv_label_create(screen);
@@ -486,7 +692,7 @@ public:
             return;
         }
 
-#ifdef CONFIG_SUNTON_DIAG_SPEAKER
+#if defined(CONFIG_SUNTON_DIAG_SPEAKER) || defined(CONFIG_SUNTON_DIAG_MIC)
         // Clock zero samples once so the NS4168 leaves its noisy power-on idle state.
         ParkSpeakerPins();
         const esp_err_t idle = RunSpeakerOutput(false);

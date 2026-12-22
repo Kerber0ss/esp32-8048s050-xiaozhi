@@ -38,6 +38,33 @@ the firmware clocks a short block of zero samples through I²S and then drives
 GPIO0/17/18 low; the same parking happens after each tone. This puts the NS4168
 into its quiet state instead of leaving it idling with clock but no data.
 
+## Optional INMP441 microphone test
+
+Connect the INMP441 through two PicoBlade/MX 1.25 mm 4P cables, with the board
+unpowered and the microSD card removed. On the back of the board (USB-C on the
+right) the bottom connectors are microSD, P2, P3, P4, P5 (SH 1.0 mm), P6 Speak;
+pin 1 is the left contact of each connector:
+
+- P2: pin 1 IO19 (unused), pin 2 IO11 SCK, pin 3 IO12 WS, pin 4 IO13 SD.
+- P4: pin 1 GND to both GND and L/R, pin 2 3.3V to VDD, pins 3/4 unused.
+
+The wiring diagram is in [doc/inmp441-wiring.png](../../../../doc/inmp441-wiring.png).
+Measure 3.3 V on P4-2 relative to P4-1 before plugging the microphone in.
+
+Build the separate microphone-test variant:
+
+```sh
+python scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-mic-test --language ru-RU --wake-word disabled
+```
+
+At startup the firmware still clocks one zero block through the NS4168 and parks
+the speaker pins. Tap **Record 3 s** and speak; the firmware then captures the
+INMP441 on I2S port 1 as 32-bit Philips slots, 16 kHz mono/left, discards the
+first 300 ms (the microphone needs 2^18 SCK clocks after power-up), keeps the
+upper 24 bits (`raw >> 8`) and reports RMS, peak, DC offset, clipping and dBFS
+on the screen and in UART. The left slot must be used because L/R is grounded.
+P2 pin 1 is GT911 SDA and stays unconnected.
+
 ## Bench check
 
 - Before installing, disconnect external peripherals, remove the microSD card,

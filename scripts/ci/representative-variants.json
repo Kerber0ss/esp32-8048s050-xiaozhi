@@ -12,6 +12,11 @@
       "board": "sunton/esp32-8048s050c",
       "name": "esp32-8048s050c-speaker-test",
       "reason": "NS4168 I2S tone test and idle mute path for the target board"
+    },
+    {
+      "board": "sunton/esp32-8048s050c",
+      "name": "esp32-8048s050c-mic-test",
+      "reason": "INMP441 I2S capture diagnostic for the target board"
     }
   ]
 }
