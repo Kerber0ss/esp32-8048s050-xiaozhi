@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1700" height="1180" viewBox="0 0 1700 1180">
+  <rect width="1700" height="1180" fill="#ffffff"/>
+  <text x="40" y="52" font-family="Arial, Helvetica, sans-serif" font-size="34" font-weight="bold" fill="#111">INMP441 → Sunton ESP32-8048S050C (V1.3)</text>
+  <text x="40" y="88" font-family="Arial, Helvetica, sans-serif" font-size="19" fill="#444">Вид на плату сзади: USB-C справа, ESP32 слева. Контакты разъёмов P2/P4 считаются слева направо: 1 → 4.</text>
+
+  <!-- Board panel -->
+  <rect x="40" y="120" width="800" height="640" rx="16" fill="#fafafa" stroke="#dddddd" stroke-width="2"/>
+  <text x="64" y="158" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="bold" fill="#111">ПЛАТА — задняя сторона</text>
+
+  <!-- PCB -->
+  <rect x="80" y="180" width="720" height="420" rx="14" fill="#f2c230" stroke="#b38b00" stroke-width="2"/>
+  <!-- ESP module -->
+  <rect x="105" y="235" width="165" height="170" rx="6" fill="#3b3b3b"/>
+  <text x="187" y="315" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="bold" fill="#ffffff">ESP32-S3</text>
+  <text x="187" y="340" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#dddddd">N16R8</text>
+  <!-- USB-C -->
+  <rect x="790" y="250" width="30" height="66" rx="4" fill="#b9b9b9" stroke="#666666" stroke-width="2"/>
+  <text x="805" y="240" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="15" fill="#333333">USB-C</text>
+  <!-- P1 -->
+  <rect x="792" y="410" width="26" height="42" rx="3" fill="#eeeeee" stroke="#777777" stroke-width="2"/>
+  <text x="776" y="405" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#8b0000">P1: 5V/UART — не трогать</text>
+
+  <!-- microSD -->
+  <rect x="112" y="540" width="82" height="44" rx="4" fill="#9a9a9a" stroke="#555555" stroke-width="2"/>
+  <text x="153" y="530" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="bold" fill="#333333">microSD</text>
+  <text x="153" y="604" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#8b0000">вынуть карту</text>
+
+  <!-- P2 connector -->
+  <rect x="220" y="540" width="96" height="44" rx="4" fill="#eeeeee" stroke="#1565c0" stroke-width="4"/>
+  <text x="268" y="530" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="bold" fill="#0d47a1">P2</text>
+  <text x="244" y="568" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#111">1</text>
+  <text x="260" y="568" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#111">2</text>
+  <text x="276" y="568" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#111">3</text>
+  <text x="292" y="568" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#111">4</text>
+
+  <!-- P3 -->
+  <rect x="332" y="540" width="92" height="44" rx="4" fill="#e6e6e6" stroke="#9e9e9e" stroke-width="2"/>
+  <text x="378" y="530" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#777777">P3</text>
+  <text x="378" y="604" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#8b0000">не трогать</text>
+
+  <!-- P4 -->
+  <rect x="442" y="540" width="96" height="44" rx="4" fill="#eeeeee" stroke="#1565c0" stroke-width="4"/>
+  <text x="490" y="530" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="bold" fill="#0d47a1">P4</text>
+  <text x="466" y="568" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#111">1</text>
+  <text x="482" y="568" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#111">2</text>
+  <text x="498" y="568" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#111">3</text>
+  <text x="514" y="568" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#111">4</text>
+
+  <!-- P5 -->
+  <rect x="556" y="540" width="80" height="44" rx="4" fill="#e6e6e6" stroke="#9e9e9e" stroke-width="2"/>
+  <text x="596" y="530" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="bold" fill="#777777">P5 SH1.0</text>
+  <text x="596" y="604" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#8b0000">не трогать</text>
+
+  <!-- P6 -->
+  <rect x="654" y="540" width="84" height="44" rx="4" fill="#e6e6e6" stroke="#9e9e9e" stroke-width="2"/>
+  <text x="696" y="530" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="bold" fill="#777777">P6 Speak</text>
+  <text x="696" y="604" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#8b0000">не трогать</text>
+
+  <!-- Board notes -->
+  <text x="84" y="660" font-family="Arial, Helvetica, sans-serif" font-size="17" font-weight="bold" fill="#0d47a1">P2 — крайний слева 4-контактный 1.25 мм, сразу справа от microSD</text>
+  <text x="84" y="688" font-family="Arial, Helvetica, sans-serif" font-size="17" font-weight="bold" fill="#0d47a1">P4 — 4-контактный 1.25 мм между P3 и P5 (P5 — меньший, SH 1.0 мм)</text>
+  <text x="84" y="716" font-family="Arial, Helvetica, sans-serif" font-size="15" fill="#333333">На плате над разъёмами есть подписи контактов:</text>
+  <text x="84" y="740" font-family="Arial, Helvetica, sans-serif" font-size="15" fill="#333333">над P2 — IO19 IO11 IO12 IO13; над P4 — GND 3.3V IO17 IO18.</text>
+
+  <!-- Mic panel -->
+  <rect x="870" y="120" width="790" height="640" rx="16" fill="#fafafa" stroke="#dddddd" stroke-width="2"/>
+  <text x="894" y="158" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="bold" fill="#111">INMP441 — распиновка и провода</text>
+  <text x="894" y="184" font-family="Arial, Helvetica, sans-serif" font-size="15" fill="#555">Порядок выводов смотри по подписям на своей плате модуля; ниже — типовой.</text>
+
+  <!-- Wires tags -->
+  <!-- VDD -->
+  <rect x="892" y="222" width="252" height="38" rx="8" fill="#fde8e8" stroke="#d32f2f" stroke-width="2"/>
+  <text x="906" y="247" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#b71c1c">P4-2 (3.3V) → VDD</text>
+  <!-- GND -->
+  <rect x="892" y="270" width="252" height="38" rx="8" fill="#eeeeee" stroke="#222222" stroke-width="2"/>
+  <text x="906" y="295" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#111">P4-1 (GND) → GND</text>
+  <!-- SD -->
+  <rect x="892" y="318" width="252" height="38" rx="8" fill="#fff1e0" stroke="#e65100" stroke-width="2"/>
+  <text x="906" y="343" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#bf360c">P2-4 (IO13) → SD</text>
+  <!-- WS -->
+  <rect x="892" y="366" width="252" height="38" rx="8" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+  <text x="906" y="391" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#1b5e20">P2-3 (IO12) → WS</text>
+  <!-- SCK -->
+  <rect x="892" y="414" width="252" height="38" rx="8" fill="#e3f2fd" stroke="#1565c0" stroke-width="2"/>
+  <text x="906" y="439" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#0d47a1">P2-2 (IO11) → SCK</text>
+  <!-- L/R -->
+  <rect x="892" y="462" width="252" height="38" rx="8" fill="#eeeeee" stroke="#222222" stroke-width="2"/>
+  <text x="906" y="487" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#111">P4-1 (GND) → L/R</text>
+
+  <!-- Wires -->
+  <line x1="1144" y1="241" x2="1210" y2="241" stroke="#d32f2f" stroke-width="4"/>
+  <line x1="1144" y1="289" x2="1210" y2="289" stroke="#222222" stroke-width="4"/>
+  <line x1="1144" y1="337" x2="1210" y2="337" stroke="#e65100" stroke-width="4"/>
+  <line x1="1144" y1="385" x2="1210" y2="385" stroke="#2e7d32" stroke-width="4"/>
+  <line x1="1144" y1="433" x2="1210" y2="433" stroke="#1565c0" stroke-width="4"/>
+  <line x1="1144" y1="481" x2="1210" y2="481" stroke="#222222" stroke-width="4"/>
+
+  <!-- INMP441 module -->
+  <rect x="1210" y="198" width="420" height="320" rx="20" fill="#222222" stroke="#111111" stroke-width="3"/>
+  <circle cx="1360" cy="310" r="42" fill="#0b0b0b" stroke="#555555" stroke-width="4"/>
+  <circle cx="1360" cy="310" r="14" fill="#333333"/>
+  <text x="1465" y="485" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="bold" fill="#ffffff">INMP441</text>
+  <!-- Pads inside module left side -->
+  <rect x="1210" y="220" width="34" height="38" fill="#f5f5f5" stroke="#999999" stroke-width="2"/>
+  <text x="1258" y="246" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#ffffff">VDD</text>
+  <rect x="1210" y="268" width="34" height="38" fill="#f5f5f5" stroke="#999999" stroke-width="2"/>
+  <text x="1258" y="294" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#ffffff">GND</text>
+  <rect x="1210" y="316" width="34" height="38" fill="#f5f5f5" stroke="#999999" stroke-width="2"/>
+  <text x="1258" y="342" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#ffffff">SD</text>
+  <rect x="1210" y="364" width="34" height="38" fill="#f5f5f5" stroke="#999999" stroke-width="2"/>
+  <text x="1258" y="390" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#ffffff">WS</text>
+  <rect x="1210" y="412" width="34" height="38" fill="#f5f5f5" stroke="#999999" stroke-width="2"/>
+  <text x="1258" y="438" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#ffffff">SCK</text>
+  <rect x="1210" y="460" width="34" height="38" fill="#f5f5f5" stroke="#999999" stroke-width="2"/>
+  <text x="1258" y="486" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#ffffff">L/R</text>
+
+  <text x="894" y="552" font-family="Arial, Helvetica, sans-serif" font-size="16" fill="#333333">L/R обязательно соединить с GND (левый канал): один провод от P4-1</text>
+  <text x="894" y="578" font-family="Arial, Helvetica, sans-serif" font-size="16" fill="#333333">идёт на GND модуля, второй (или перемычка) — на L/R.</text>
+  <text x="894" y="616" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#8b0000">P2-1 (IO19) — не подключать. P4-3 (IO17), P4-4 (IO18) — не подключать.</text>
+  <text x="894" y="646" font-family="Arial, Helvetica, sans-serif" font-size="16" fill="#333333">Нужны два кабеля PicoBlade/MX 1.25 мм 4P: один в P2, второй в P4.</text>
+  <text x="894" y="676" font-family="Arial, Helvetica, sans-serif" font-size="16" fill="#333333">Цвета проводов на схеме — рекомендованная маркировка;</text>
+  <text x="894" y="702" font-family="Arial, Helvetica, sans-serif" font-size="16" fill="#333333">на готовом кабеле ориентируйся на номера контактов и подписи, а не на цвет.</text>
+
+  <!-- Bottom notes panel -->
+  <rect x="40" y="790" width="1620" height="360" rx="16" fill="#f2f7ff" stroke="#cfe0f5" stroke-width="2"/>
+  <text x="68" y="834" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="bold" fill="#0d47a1">Перед подачей питания — проверка</text>
+
+  <text x="68" y="880" font-family="Arial, Helvetica, sans-serif" font-size="19" fill="#111">1. Обесточить плату, вынуть microSD (линии microSD общие с GPIO11–13).</text>
+  <text x="68" y="916" font-family="Arial, Helvetica, sans-serif" font-size="19" fill="#111">2. Прозвонить/проверить разъёмы: P4-1 = GND, P4-2 = 3.3V, P2-2 = IO11, P2-3 = IO12, P2-4 = IO13.</text>
+  <text x="68" y="952" font-family="Arial, Helvetica, sans-serif" font-size="19" fill="#111">3. Убедиться, что нет КЗ между P4-2 (3.3V) и P4-1 (GND), и что P2-1 (IO19), P4-3 (IO17), P4-4 (IO18) свободны.</text>
+  <text x="68" y="988" font-family="Arial, Helvetica, sans-serif" font-size="19" fill="#111">4. Подать USB-питание и измерить 3.3V на P4-2 относительно P4-1. Только потом вставлять разъёмы микрофона.</text>
+  <text x="68" y="1024" font-family="Arial, Helvetica, sans-serif" font-size="19" fill="#111">5. Никакого 5V на INMP441: только 3.3V. P1 (VIN/UART), P3, P5, P6 — не использовать для микрофона.</text>
+
+  <text x="68" y="1070" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="bold" fill="#8b0000">Ориентация ответной вилки:</text>
+  <text x="68" y="1100" font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#111">На гнезде платы (вид сзади) контакты 1→4 слева направо; на вилке со стороны проводов порядок зеркальный (4←3←2←1).</text>
+  <text x="68" y="1130" font-family="Arial, Helvetica, sans-serif" font-size="18" fill="#111">Контакт 1 отмечен на корпусе вилки/ключа; при сомнении прозвонить мультиметром от провода до контакта гнезда.</text>
+</svg>

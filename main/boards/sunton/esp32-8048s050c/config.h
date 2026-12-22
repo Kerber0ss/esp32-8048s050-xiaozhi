@@ -19,6 +19,9 @@ constexpr gpio_num_t kTouchInterrupt = GPIO_NUM_18;
 constexpr gpio_num_t kSpeakerBclk = GPIO_NUM_0;
 constexpr gpio_num_t kSpeakerWordSelect = GPIO_NUM_18;
 constexpr gpio_num_t kSpeakerData = GPIO_NUM_17;
+constexpr gpio_num_t kMicSck = GPIO_NUM_11;
+constexpr gpio_num_t kMicWordSelect = GPIO_NUM_12;
+constexpr gpio_num_t kMicData = GPIO_NUM_13;
 
 // RGB565 D0 through D15, in bus order.
 constexpr gpio_num_t kRgbData[] = {GPIO_NUM_8,  GPIO_NUM_3,  GPIO_NUM_46, GPIO_NUM_9,

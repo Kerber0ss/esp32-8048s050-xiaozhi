@@ -57,7 +57,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual({v["target"] for v in variants}, {"esp32s3"})
         self.assertEqual(
             {v["full_name"] for v in variants},
-            {"sunton-esp32-8048s050c-diag", "sunton-esp32-8048s050c-speaker-test"},
+            {"sunton-esp32-8048s050c-diag", "sunton-esp32-8048s050c-speaker-test",
+             "sunton-esp32-8048s050c-mic-test"},
         )
         self.assertTrue(all(not v["full_name"].endswith("-ci") for v in variants))
         self.assertEqual(len({v["full_name"] for v in variants}), len(variants))

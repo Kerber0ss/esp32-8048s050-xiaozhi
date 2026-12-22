@@ -140,6 +140,11 @@ config SUNTON_DIAG_SPEAKER
     depends on BOARD_TYPE_SUNTON_ESP32_8048S050C
     default n
 
+config SUNTON_DIAG_MIC
+    bool "Enable the Sunton INMP441 microphone diagnostic"
+    depends on BOARD_TYPE_SUNTON_ESP32_8048S050C
+    default n
+
 choice DISPLAY_STYLE
     prompt "Select display style"
     default USE_DEFAULT_MESSAGE_STYLE

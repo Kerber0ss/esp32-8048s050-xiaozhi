@@ -38,6 +38,41 @@ the firmware clocks a short block of zero samples through I²S and then drives
 GPIO0/17/18 low; the same parking happens after each tone. This puts the NS4168
 into its quiet state instead of leaving it idling with clock but no data.
 
+## Optional INMP441 microphone test
+
+Connect the INMP441 through two PicoBlade/MX 1.25 mm 4P cables, with the board
+unpowered and the microSD card removed. On the back of the board (USB-C on the
+right) the bottom connectors are microSD, P2, P3, P4, P5 (SH 1.0 mm), P6 Speak;
+pin 1 is the left contact of each connector:
+
+- P2: pin 1 IO19 (unused), pin 2 IO11 SCK, pin 3 IO12 WS, pin 4 IO13 SD.
+- P4: pin 1 GND to both GND and L/R, pin 2 3.3V to VDD, pins 3/4 unused.
+
+The wiring diagram is in [doc/inmp441-wiring.png](../../../../doc/inmp441-wiring.png).
+Measure 3.3 V on P4-2 relative to P4-1 before plugging the microphone in.
+
+Build the separate microphone-test variant:
+
+```sh
+python scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-mic-test --language ru-RU --wake-word disabled
+```
+
+At startup the firmware still clocks one zero block through the NS4168 and parks
+the speaker pins. It then starts I2S port 1 once as 32-bit Philips slots, 16 kHz
+mono/left, waits 2 seconds while showing **INMP441: warming up**, and keeps the
+clock running for the lifetime of the test. On the V1.3 bench, restarting I2S
+for every capture with only 300 ms of warmup left a large low-frequency drift
+(raw RMS about `-21 dBFS` even in silence); a continuous clock and 2 s warmup
+brought silence down to about `-51 dBFS` raw and `-74 dBFS` after the DC blocker.
+
+Tap **Record 3 s** once the label changes to **INMP441: tap Record** and speak.
+The firmware keeps the upper 24 bits (`raw >> 8`), applies a first-order
+high-pass DC blocker (`alpha = 0.95`) before RMS/peak/dBFS, counts clipping on
+the raw 24-bit samples, and reports RMS, peak, raw DC offset, clipping and dBFS
+on the screen and in UART. On the bench, a 3 s speech capture gave RMS `88711`
+(`-39.5 dBFS`), peak `771967`, clipping `0`. The left slot must be used because
+L/R is grounded. P2 pin 1 is GT911 SDA and stays unconnected.
+
 ## Bench check
 
 - Before installing, disconnect external peripherals, remove the microSD card,
