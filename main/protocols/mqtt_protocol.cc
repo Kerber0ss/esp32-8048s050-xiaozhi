@@ -32,6 +32,9 @@ MqttProtocol::MqttProtocol() {
                             protocol->StartMqttClient(false);
                         }
                     });
+                } else {
+                    esp_timer_start_once(protocol->reconnect_timer_,
+                                         MQTT_RECONNECT_INTERVAL_MS * 1000);
                 }
             },
         .arg = this,
@@ -81,6 +84,7 @@ MqttProtocol::~MqttProtocol() {
 bool MqttProtocol::Start() { return StartMqttClient(false); }
 
 bool MqttProtocol::StartMqttClient(bool report_error) {
+    std::lock_guard<std::mutex> connect_lock(connect_mutex_);
     if (mqtt_ != nullptr) {
         ESP_LOGW(TAG, "Mqtt client already started");
         mqtt_.reset();
@@ -189,8 +193,15 @@ bool MqttProtocol::StartMqttClient(bool report_error) {
     if (auto connected = mqtt_->Connect(broker_address, broker_port, client_id, username, password);
         !connected) {
         ESP_LOGE(TAG, "Failed to connect to endpoint: %s", connected.error().ToString().c_str());
-        SetError(Lang::Strings::SERVER_NOT_CONNECTED,
-                 broker_address + ":" + std::to_string(broker_port));
+        if (report_error) {
+            SetError(Lang::Strings::SERVER_NOT_CONNECTED,
+                     broker_address + ":" + std::to_string(broker_port));
+        } else {
+            ESP_LOGI(TAG, "Initial MQTT connection failed, retrying in %d seconds",
+                     MQTT_RECONNECT_INTERVAL_MS / 1000);
+            esp_timer_stop(reconnect_timer_);
+            esp_timer_start_once(reconnect_timer_, MQTT_RECONNECT_INTERVAL_MS * 1000);
+        }
         return false;
     }
 

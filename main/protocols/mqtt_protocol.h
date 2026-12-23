@@ -19,7 +19,7 @@
 #include <string>
 
 #define MQTT_PING_INTERVAL_SECONDS 90
-#define MQTT_RECONNECT_INTERVAL_MS 60000
+#define MQTT_RECONNECT_INTERVAL_MS 10000
 
 #define MQTT_PROTOCOL_SERVER_HELLO_EVENT (1 << 0)
 
@@ -44,6 +44,7 @@ private:
     std::string publish_topic_;
 
     mutable std::mutex channel_mutex_;
+    std::mutex connect_mutex_;
     std::mutex crypto_mutex_;
     std::unique_ptr<Mqtt> mqtt_;
     // Shared so SendAudio() can hold a reference and call Send() without

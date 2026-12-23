@@ -436,8 +436,15 @@ void Application::ActivationTask() {
     // Initialize the protocol
     InitializeProtocol();
 
-    // Signal completion to main loop
+    // Signal completion to main loop before the server connection attempt so
+    // the UI can enter idle immediately instead of blocking on network retries.
     xEventGroupSetBits(event_group_, MAIN_EVENT_ACTIVATION_DONE);
+
+    // The initial MQTT connect can block for several seconds on a poor Wi-Fi
+    // link. It runs in this background task and retries without alerting.
+    if (protocol_) {
+        protocol_->Start();
+    }
 }
 
 void Application::CheckAssetsVersion() {
@@ -804,8 +811,6 @@ void Application::InitializeProtocol() {
             ESP_LOGW(TAG, "Unknown message type: %s", type->valuestring);
         }
     });
-
-    protocol_->Start();
 }
 
 void Application::ShowActivationCode(const std::string& code, const std::string& message) {
