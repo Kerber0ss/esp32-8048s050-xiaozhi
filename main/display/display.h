@@ -63,6 +63,18 @@ public:
     virtual bool IsMonochrome() const { return false; }
     virtual bool SupportsGuiOperations() const { return false; }
     virtual void SetHideSubtitle(bool hide) { (void)hide; }
+    // Optional dedicated pairing screen for first-time binding (activation):
+    // shows the device code prominently together with the console address
+    // where the code is entered. Returns false when the display does not
+    // implement the screen, so callers keep their regular presentation.
+    // Calling it again updates a visible screen in place with the new code.
+    virtual bool ShowPairingScreen(const std::string& code, const std::string& url) {
+        (void)code;
+        (void)url;
+        return false;
+    }
+    // Close the pairing screen; no-op when it is not visible.
+    virtual void HidePairingScreen() {}
     virtual bool InsertAnimDialog(const char* name, uint32_t duration_ms) {
         (void)name;
         (void)duration_ms;

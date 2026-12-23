@@ -154,8 +154,39 @@ volume/brightness/theme, reboot, Home Assistant URL/token check, a radio station
 catalog and weather settings in NVS. The server stops when Wi-Fi disconnects or
 the configuration AP starts, so port 80 is free for the setup portal. See
 [doc/panel.md](../../../../doc/panel.md) for endpoints and current limits. The
-panel and its wake-word API were verified on the physical board; it still has
-no pairing-code login until the stage 5 screen UI.
+panel and its wake-word API were verified on the physical board. The web panel
+does not expose the pairing code; it is shown on the device display only
+(see below).
+
+## First pairing screen
+
+On the first boot with no saved binding, after Wi-Fi connects the device
+requests a device code from the XiaoZhi service. The voice variant then shows
+a dedicated pairing screen instead of the usual chat UI:
+
+- A fixed high-contrast overlay (black background, white text) covers the
+  800 × 480 display: the «Активация» heading, the device code in large digits
+  (Montserrat 48, leading zeros preserved exactly as the server sent them),
+  and the console address `xiaozhi.me/console`.
+- The voice scenario is unchanged: the activation prompt and the digit sounds
+  still play. On this path the code itself is not logged to UART and is not
+  added to the web panel.
+- While the screen is up, a tap on it does not start a conversation; the
+  tap-to-talk overlay stays covered until the screen closes.
+- User scenario: open `xiaozhi.me/console` on a phone or computer, sign in,
+  add the device and enter the displayed code.
+- The screen closes when the binding is confirmed (activation completes), when
+  the server returns no code, or when the flow moves to an error or a firmware
+  upgrade. A rotated code replaces the displayed one in place.
+- Normal boots with a saved configuration keep the previous path: the OTA and
+  activation check is skipped and the device goes straight to idle.
+- An unexpected code format (empty, longer than eight characters, or
+  non-numeric) falls back to the regular alert presentation, and displays
+  without the pairing screen keep the old behaviour.
+
+The big-code font is `CONFIG_LV_FONT_MONTSERRAT_48`, enabled for the voice
+variant in `config.json`; the hook is the optional `ShowPairingScreen` /
+`HidePairingScreen` pair in `main/display/display.h`.
 
 ## Bench check
 
