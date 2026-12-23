@@ -20,7 +20,8 @@ The project turns the board into a voice terminal: speak to it, see the recogniz
 - Diagnostic build for the screen, touch input, backlight brightness and passive Wi-Fi scanning.
 - Speaker diagnostics with a short 500 Hz test tone and quiet idle state.
 - Microphone diagnostic: 32-bit Philips I2S capture at 16 kHz (24-bit data in the left slot), 3-second record with RMS, peak, DC and clipping readout.
-- **Voice profile:** full XiaoZhi application with the 800 × 480 display, GT911 touch (tap the screen to start/stop a conversation), NS4168 speaker output at 24 kHz, continuous INMP441 capture at 16 kHz, the local HTTP panel and ESP-SR WakeNet wake word (8 selectable models in assets with model/on-off/threshold settings and a microphone test in the panel). Verified on the board: Wi-Fi setup, XiaoZhi activation, touch-to-talk conversation with on-screen text and spoken replies, wake word detection and panel settings persisting across reboot.
+- **Voice profile:** full XiaoZhi application with the 800 × 480 display, GT911 touch (tap the screen to start/stop a conversation), NS4168 speaker output at 24 kHz, continuous INMP441 capture at 16 kHz, the local HTTP panel and ESP-SR WakeNet wake word (8 selectable models in assets with model/on-off/threshold settings and a microphone test in the panel). Verified on the board: Wi-Fi setup, XiaoZhi activation, touch-to-talk and wake-word conversation with on-screen text and spoken replies, wake-word model/threshold changes persisting across reboot.
+- **Startup and connectivity:** with a cached server config the OTA version check is skipped, automatic stock firmware updates are disabled, MQTT connects in the background after the idle UI appears, Wi-Fi stays in performance mode (`WIFI_PS_NONE`), and the station uses the maximum 20 dBm TX power.
 
 ## Project structure
 

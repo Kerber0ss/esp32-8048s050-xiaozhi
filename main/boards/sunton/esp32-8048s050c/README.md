@@ -91,7 +91,9 @@ threshold; the selection is stored in NVS and takes effect after a reboot.
 `--wake-word disabled` builds the old manual-only image. On the V1.3 bench,
 `wn9_hiesp`/`wn9_jarvis_tts` loaded with AFE, thresholds applied, the selected
 model and on/off state persisted across reboot, and the panel microphone test
-detected “Hi ESP” as `Hi,ESP`.
+detected “Hi ESP” as `Hi,ESP`. A real “Hi ESP” wake-up then played the server
+greeting and the following Russian question “Сколько сейчас времени?” was
+transcribed and answered.
 
 The first installation must flash `build/merged-binary.bin` at `0x0` because the
 voice profile needs the generated assets partition. The app starts the
@@ -125,6 +127,25 @@ Verified on the V1.3 bench: Wi-Fi configuration (portal opens automatically on
 the phone), OTA check as `2.6.0`, activation code shown/spoken, and after
 binding the device hears speech, answers through the NS4168 speaker, and shows
 listening/speaking status and chat text on screen.
+
+Startup and network tuning on this USB-powered board:
+
+- Once MQTT/WebSocket settings are cached in NVS, the OTA version check is
+  skipped (`Cached server config found; skipping firmware version check`), so
+  the UI reaches idle in about 5–6 seconds after Wi-Fi connects.
+- Automatic installation of server-offered firmware is disabled with
+  `CONFIG_DISABLE_AUTO_FIRMWARE_UPDATE=y` so upstream stock images cannot
+  replace the Sunton drivers/panel; manual firmware upgrade remains available.
+- MQTT connects in a background task after the idle UI appears and retries
+  every 10 s without popping a startup alert; connection errors are only shown
+  when a conversation is explicitly requested while offline.
+- Wi-Fi station keeps `WIFI_PS_NONE` regardless of application power-save
+  requests. `WIFI_PS_MAX_MODEM` caused beacon timeouts (reason 200) and MQTT
+  failures; with performance mode DHCP completes in about 1.5 s after
+  association instead of up to 18 s.
+- TX power is forced to 80 (20 dBm, the maximum). On the bench the driver
+  already reported `driver=80` (`NVS=0`), so no saved low limit was present;
+  RSSI was −68…−75 dBm on the board's 2.4 GHz channel.
 
 When the station interface connects, the voice profile also starts the local
 HTTP panel at `http://<board-ip>/` (DHCP hostname `Xiaozhi-XXXX`; the URL is

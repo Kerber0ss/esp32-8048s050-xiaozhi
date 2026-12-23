@@ -567,8 +567,7 @@ void Application::CheckNewVersion() {
 
         if (ota_->HasNewVersion()) {
 #if CONFIG_DISABLE_AUTO_FIRMWARE_UPDATE
-            ESP_LOGW(TAG,
-                     "Ignoring firmware update %s (%s): automatic updates are disabled",
+            ESP_LOGW(TAG, "Ignoring firmware update %s (%s): automatic updates are disabled",
                      ota_->GetFirmwareVersion().c_str(), ota_->GetFirmwareUrl().c_str());
 #else
             if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
