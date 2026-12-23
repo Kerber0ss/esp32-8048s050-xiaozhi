@@ -285,7 +285,11 @@ $('reboot').addEventListener('click', async () => {
   try {
     await api('POST', '/api/v1/reboot');
     showToast('Перезагрузка…');
-  } catch (e) { showToast(e.message, true); }
+  } catch (e) {
+    // The board may restart before the HTTP response reaches the browser.
+    if (e instanceof TypeError) showToast('Перезагрузка…');
+    else showToast(e.message, true);
+  }
 });
 
 async function loadHa() {

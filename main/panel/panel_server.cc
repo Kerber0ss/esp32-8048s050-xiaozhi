@@ -21,6 +21,7 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <cJSON.h>
 #include <nvs.h>
 
@@ -79,6 +80,7 @@ const char* DeviceStateName(DeviceState state) {
 void SetCommonHeaders(httpd_req_t* req, bool html = false) {
     httpd_resp_set_hdr(req, "Cache-Control", kSettingsNoCache);
     httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(req, "Connection", "close");
     if (html) {
         httpd_resp_set_hdr(req, "Content-Security-Policy", kHtmlCsp);
         httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
@@ -451,10 +453,28 @@ esp_err_t HandlePutSettings(httpd_req_t* req) {
     return SendJson(req, response.get());
 }
 
-esp_err_t HandleReboot(httpd_req_t* req) {
+void OnRebootTimer(void*) {
     auto& app = Application::GetInstance();
     app.Schedule([&app]() { app.Reboot(); });
-    return SendJsonString(req, "{\"ok\":true}");
+}
+
+esp_err_t HandleReboot(httpd_req_t* req) {
+    esp_err_t result = SendJsonString(req, "{\"ok\":true}");
+    static esp_timer_handle_t timer = nullptr;
+    if (timer == nullptr) {
+        esp_timer_create_args_t args = {};
+        args.callback = OnRebootTimer;
+        args.dispatch_method = ESP_TIMER_TASK;
+        args.name = "panel_reboot";
+        if (esp_timer_create(&args, &timer) != ESP_OK) {
+            timer = nullptr;
+        }
+    }
+    if (timer != nullptr) {
+        esp_timer_stop(timer);
+        esp_timer_start_once(timer, 1500 * 1000);
+    }
+    return result;
 }
 
 esp_err_t HandleStatus(httpd_req_t* req) {
@@ -518,7 +538,8 @@ esp_err_t HandleStatus(httpd_req_t* req) {
     cJSON_AddItemToObject(root.get(), "memory", memory);
     cJSON_AddNumberToObject(memory, "free_heap", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     cJSON_AddNumberToObject(memory, "total_heap", heap_caps_get_total_size(MALLOC_CAP_INTERNAL));
-    cJSON_AddNumberToObject(memory, "min_free_heap", esp_get_minimum_free_heap_size());
+    cJSON_AddNumberToObject(memory, "min_free_heap",
+                            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     cJSON_AddNumberToObject(memory, "free_psram", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     cJSON_AddNumberToObject(memory, "total_psram", heap_caps_get_total_size(MALLOC_CAP_SPIRAM));
     cJSON_AddNumberToObject(memory, "nvs_used", have_stats ? stats.used_entries : 0);
