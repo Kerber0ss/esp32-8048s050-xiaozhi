@@ -1,0 +1,1080 @@
+#include "panel_server.h"
+
+#include "panel_storage.h"
+#include "panel_ui.h"
+#include "panel_validation.h"
+
+#include "application.h"
+#include "assets/lang_config.h"
+#include "audio_codec.h"
+#include "backlight.h"
+#include "board.h"
+#include "cjson_utils.h"
+#include "display.h"
+#include "system_info.h"
+#include "wifi_manager.h"
+#ifdef HAVE_LVGL
+#include "lvgl_theme.h"
+#endif
+
+#include <esp_app_desc.h>
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_system.h>
+#include <esp_timer.h>
+#include <cJSON.h>
+#include <nvs.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace panel {
+namespace {
+
+constexpr char kTag[] = "PanelServer";
+constexpr size_t kMaxBodySize = 8192;
+constexpr size_t kMaxStations = 32;
+constexpr size_t kMaxStationName = 64;
+constexpr size_t kMaxStationUrl = 512;
+constexpr size_t kMaxRequestAttempts = 3;
+
+const char* kSettingsNoCache = "no-store";
+const char* kHtmlCsp =
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+const char* DeviceStateName(DeviceState state) {
+    switch (state) {
+        case kDeviceStateStarting:
+            return "starting";
+        case kDeviceStateWifiConfiguring:
+            return "wificonfiguring";
+        case kDeviceStateIdle:
+            return "idle";
+        case kDeviceStateConnecting:
+            return "connecting";
+        case kDeviceStateListening:
+            return "listening";
+        case kDeviceStateSpeaking:
+            return "speaking";
+        case kDeviceStateNotifying:
+            return "notifying";
+        case kDeviceStateUpgrading:
+            return "upgrading";
+        case kDeviceStateActivating:
+            return "activating";
+        case kDeviceStateAudioTesting:
+            return "audiotesting";
+        case kDeviceStateFatalError:
+            return "fatalerror";
+        default:
+            return "unknown";
+    }
+}
+
+void SetCommonHeaders(httpd_req_t* req, bool html = false) {
+    httpd_resp_set_hdr(req, "Cache-Control", kSettingsNoCache);
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(req, "Connection", "close");
+    if (html) {
+        httpd_resp_set_hdr(req, "Content-Security-Policy", kHtmlCsp);
+        httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
+        httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer");
+    }
+}
+
+esp_err_t SendJsonString(httpd_req_t* req, const std::string& body, const char* status = "200 OK") {
+    SetCommonHeaders(req);
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    return httpd_resp_send(req, body.c_str(), body.size());
+}
+
+esp_err_t SendJson(httpd_req_t* req, cJSON* root, const char* status = "200 OK") {
+    CJsonStringUniquePtr encoded(cJSON_PrintUnformatted(root));
+    if (!encoded) {
+        return SendJsonString(req, "{\"error\":\"недостаточно памяти\"}",
+                              "500 Internal Server Error");
+    }
+    return SendJsonString(req, std::string(encoded.get()), status);
+}
+
+esp_err_t SendError(httpd_req_t* req, const char* status, const std::string& message) {
+    CJsonUniquePtr root(cJSON_CreateObject());
+    if (!root) {
+        return SendJsonString(req, "{\"error\":\"недостаточно памяти\"}",
+                              "500 Internal Server Error");
+    }
+    cJSON_AddStringToObject(root.get(), "error", message.c_str());
+    return SendJson(req, root.get(), status);
+}
+
+bool ReadHeader(httpd_req_t* req, const char* name, std::string& out) {
+    size_t length = httpd_req_get_hdr_value_len(req, name);
+    if (length == 0) {
+        return false;
+    }
+    std::string value(length + 1, '\0');
+    if (httpd_req_get_hdr_value_str(req, name, value.data(), value.size()) != ESP_OK) {
+        return false;
+    }
+    value.resize(length);
+    out = std::move(value);
+    return true;
+}
+
+std::string NormalizeHostPort(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (value.size() > 3 && value.compare(value.size() - 3, 3, ":80") == 0) {
+        value.resize(value.size() - 3);
+    }
+    return value;
+}
+
+bool IsSameOrigin(httpd_req_t* req) {
+    std::string origin;
+    if (!ReadHeader(req, "Origin", origin)) {
+        return true;  // non-browser clients (curl) still need the custom header
+    }
+    std::string host;
+    if (!ReadHeader(req, "Host", host) || host.empty()) {
+        return false;
+    }
+    constexpr char kHttpPrefix[] = "http://";
+    if (origin.rfind(kHttpPrefix, 0) != 0) {
+        return false;
+    }
+    return NormalizeHostPort(origin.substr(sizeof(kHttpPrefix) - 1)) == NormalizeHostPort(host);
+}
+
+bool RequireWriteGuard(httpd_req_t* req) {
+    std::string marker;
+    if (!ReadHeader(req, "X-Panel-Request", marker) || marker != "1") {
+        SendError(req, "403 Forbidden", "отсутствует заголовок X-Panel-Request");
+        return false;
+    }
+    if (!IsSameOrigin(req)) {
+        SendError(req, "403 Forbidden", "запрос с другого origin запрещён");
+        return false;
+    }
+    return true;
+}
+
+bool ReadBody(httpd_req_t* req, std::string& out, std::string* error) {
+    if (req->content_len > kMaxBodySize) {
+        if (error != nullptr) {
+            *error = "слишком большой запрос";
+        }
+        return false;
+    }
+    std::string content_type;
+    if (ReadHeader(req, "Content-Type", content_type) && !content_type.empty() &&
+        content_type.rfind("application/json", 0) != 0) {
+        if (error != nullptr) {
+            *error = "ожидается application/json";
+        }
+        return false;
+    }
+    out.assign(req->content_len, '\0');
+    size_t received = 0;
+    size_t timeouts = 0;
+    while (received < out.size()) {
+        int result =
+            httpd_req_recv(req, out.data() + received, static_cast<size_t>(out.size() - received));
+        if (result == HTTPD_SOCK_ERR_TIMEOUT && timeouts++ < kMaxRequestAttempts) {
+            continue;
+        }
+        if (result <= 0) {
+            if (error != nullptr) {
+                *error = "не удалось прочитать тело запроса";
+            }
+            return false;
+        }
+        received += static_cast<size_t>(result);
+    }
+    return true;
+}
+
+CJsonUniquePtr ParseJsonBody(httpd_req_t* req, std::string& error) {
+    std::string body;
+    if (!ReadBody(req, body, &error)) {
+        return nullptr;
+    }
+    if (body.empty()) {
+        error = "пустое тело запроса";
+        return nullptr;
+    }
+    cJSON* root = cJSON_ParseWithLength(body.data(), body.size());
+    if (root == nullptr) {
+        error = "некорректный JSON";
+        return nullptr;
+    }
+    return CJsonUniquePtr(root);
+}
+
+bool ParseRequiredString(const cJSON* root, const char* key, std::string& out, std::string& error) {
+    const cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (!cJSON_IsString(item) || item->valuestring == nullptr) {
+        error = std::string("поле ") + key + " должно быть строкой";
+        return false;
+    }
+    out = item->valuestring;
+    return true;
+}
+
+bool ParseOptionalString(const cJSON* root, const char* key, std::optional<std::string>& out,
+                         std::string& error) {
+    if (!cJSON_HasObjectItem(root, key)) {
+        return true;
+    }
+    const cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (!cJSON_IsString(item) || item->valuestring == nullptr) {
+        error = std::string("поле ") + key + " должно быть строкой";
+        return false;
+    }
+    out = std::string(item->valuestring);
+    return true;
+}
+
+bool ParseOptionalBool(const cJSON* root, const char* key, std::optional<bool>& out,
+                       std::string& error) {
+    if (!cJSON_HasObjectItem(root, key)) {
+        return true;
+    }
+    const cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (!cJSON_IsBool(item)) {
+        error = std::string("поле ") + key + " должно быть логическим";
+        return false;
+    }
+    out = cJSON_IsTrue(item);
+    return true;
+}
+
+bool ParseIntInRange(const cJSON* root, const char* key, int min_value, int max_value,
+                     std::optional<int>& out, std::string& error) {
+    if (!cJSON_HasObjectItem(root, key)) {
+        return true;
+    }
+    const cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (!cJSON_IsNumber(item) || item->valuedouble < min_value || item->valuedouble > max_value ||
+        item->valuedouble != static_cast<double>(static_cast<int>(item->valuedouble))) {
+        error = std::string("поле ") + key + " должно быть целым числом " +
+                std::to_string(min_value) + "–" + std::to_string(max_value);
+        return false;
+    }
+    out = static_cast<int>(item->valuedouble);
+    return true;
+}
+
+std::string GetQueryParam(httpd_req_t* req, const char* name) {
+    std::string uri = req->uri;
+    size_t query = uri.find('?');
+    if (query == std::string::npos) {
+        return {};
+    }
+    std::string key = name;
+    size_t start = query + 1;
+    while (start <= uri.size()) {
+        size_t end = uri.find('&', start);
+        std::string pair =
+            uri.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        size_t equals = pair.find('=');
+        if (equals != std::string::npos && pair.substr(0, equals) == key) {
+            return pair.substr(equals + 1);
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return {};
+}
+
+cJSON* StationToJson(const RadioStation& station) {
+    cJSON* item = cJSON_CreateObject();
+    if (item == nullptr) {
+        return nullptr;
+    }
+    cJSON_AddStringToObject(item, "id", station.id.c_str());
+    cJSON_AddStringToObject(item, "name", station.name.c_str());
+    cJSON_AddStringToObject(item, "url", station.url.c_str());
+    cJSON_AddBoolToObject(item, "favorite", station.favorite);
+    return item;
+}
+
+bool AddStationsArray(cJSON* root, const std::vector<RadioStation>& stations) {
+    cJSON* array = cJSON_CreateArray();
+    if (array == nullptr) {
+        return false;
+    }
+    cJSON_AddItemToObject(root, "stations", array);
+    for (const auto& station : stations) {
+        cJSON* item = StationToJson(station);
+        if (item == nullptr) {
+            return false;
+        }
+        cJSON_AddItemToArray(array, item);
+    }
+    return true;
+}
+
+bool ValidateStationFields(const std::string& name, const std::string& url, std::string& error) {
+    if (!IsValidText(name, kMaxStationName, false, &error)) {
+        error = "название станции: " + error;
+        return false;
+    }
+    if (!IsValidHttpUrl(url, false, &error, kMaxStationUrl)) {
+        error = "URL станции: " + error;
+        return false;
+    }
+    return true;
+}
+
+// ---- device endpoints ----
+
+esp_err_t HandleIndex(httpd_req_t* req) {
+    SetCommonHeaders(req, true);
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req, kPanelHtml, HTTPD_RESP_USE_STRLEN);
+}
+
+cJSON* BuildSettingsJson(const std::optional<int>& volume_override = std::nullopt,
+                         const std::optional<int>& brightness_override = std::nullopt,
+                         const std::optional<std::string>& theme_override = std::nullopt) {
+    auto& board = Board::GetInstance();
+    auto* root_obj = cJSON_CreateObject();
+    if (root_obj == nullptr) {
+        return nullptr;
+    }
+    cJSON* audio = cJSON_CreateObject();
+    cJSON* screen = cJSON_CreateObject();
+    cJSON_AddItemToObject(root_obj, "audio", audio);
+    cJSON_AddItemToObject(root_obj, "screen", screen);
+
+    int volume = 0;
+    if (volume_override) {
+        volume = *volume_override;
+    } else if (auto codec = board.GetAudioCodec()) {
+        volume = codec->output_volume();
+    }
+    cJSON_AddNumberToObject(audio, "volume", volume);
+
+    int brightness = 0;
+    if (brightness_override) {
+        brightness = *brightness_override;
+    } else if (auto backlight = board.GetBacklight()) {
+        brightness = backlight->brightness();
+    }
+    cJSON_AddNumberToObject(screen, "brightness", brightness);
+    std::string theme = "light";
+    if (theme_override) {
+        theme = *theme_override;
+    } else if (auto display = board.GetDisplay(); display && display->GetTheme() != nullptr) {
+        theme = display->GetTheme()->name();
+    }
+    cJSON_AddStringToObject(screen, "theme", theme.c_str());
+    return root_obj;
+}
+
+esp_err_t HandleGetSettings(httpd_req_t* req) {
+    CJsonUniquePtr root(BuildSettingsJson());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandlePutSettings(httpd_req_t* req) {
+    std::string error;
+    CJsonUniquePtr body(ParseJsonBody(req, error));
+    if (!body || !cJSON_IsObject(body.get())) {
+        return SendError(req, "400 Bad Request", error.empty() ? "ожидается JSON-объект" : error);
+    }
+    auto& board = Board::GetInstance();
+    auto codec = board.GetAudioCodec();
+    auto backlight = board.GetBacklight();
+    auto display = board.GetDisplay();
+
+    std::optional<int> volume;
+    std::optional<int> brightness;
+    std::optional<std::string> theme;
+    if (!ParseIntInRange(body.get(), "volume", 0, 100, volume, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    if (volume && codec == nullptr) {
+        return SendError(req, "400 Bad Request", "аудиокодек недоступен");
+    }
+    if (!ParseIntInRange(body.get(), "brightness", 1, 100, brightness, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    if (brightness && backlight == nullptr) {
+        return SendError(req, "400 Bad Request", "подсветка недоступна");
+    }
+    if (cJSON_HasObjectItem(body.get(), "theme")) {
+        const cJSON* item = cJSON_GetObjectItemCaseSensitive(body.get(), "theme");
+        if (!cJSON_IsString(item) || item->valuestring == nullptr) {
+            return SendError(req, "400 Bad Request", "тема должна быть строкой");
+        }
+#ifdef HAVE_LVGL
+        if (display == nullptr ||
+            LvglThemeManager::GetInstance().GetTheme(item->valuestring) == nullptr) {
+            return SendError(req, "400 Bad Request", "неизвестная тема");
+        }
+        theme = item->valuestring;
+#else
+        return SendError(req, "400 Bad Request", "тема недоступна");
+#endif
+    }
+    if (!volume && !brightness && !theme) {
+        return SendError(req, "400 Bad Request", "нет настроек для изменения");
+    }
+
+    if (volume) {
+        codec->SetOutputVolume(*volume);
+    }
+    if (brightness) {
+        backlight->SetBrightness(static_cast<uint8_t>(*brightness), true);
+    }
+#ifdef HAVE_LVGL
+    if (theme) {
+        display->SetTheme(LvglThemeManager::GetInstance().GetTheme(*theme));
+    }
+#endif
+    CJsonUniquePtr response(BuildSettingsJson(volume, brightness, theme));
+    if (!response) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    return SendJson(req, response.get());
+}
+
+void OnRebootTimer(void*) {
+    auto& app = Application::GetInstance();
+    app.Schedule([&app]() { app.Reboot(); });
+}
+
+esp_err_t HandleReboot(httpd_req_t* req) {
+    esp_err_t result = SendJsonString(req, "{\"ok\":true}");
+    static esp_timer_handle_t timer = nullptr;
+    if (timer == nullptr) {
+        esp_timer_create_args_t args = {};
+        args.callback = OnRebootTimer;
+        args.dispatch_method = ESP_TIMER_TASK;
+        args.name = "panel_reboot";
+        if (esp_timer_create(&args, &timer) != ESP_OK) {
+            timer = nullptr;
+        }
+    }
+    if (timer != nullptr) {
+        esp_timer_stop(timer);
+        esp_timer_start_once(timer, 1500 * 1000);
+    }
+    return result;
+}
+
+esp_err_t HandleStatus(httpd_req_t* req) {
+    auto& board = Board::GetInstance();
+    auto& wifi = WifiManager::GetInstance();
+    auto* app_desc = esp_app_get_description();
+
+    CJsonUniquePtr root(cJSON_CreateObject());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+
+    cJSON* device = cJSON_CreateObject();
+    cJSON_AddItemToObject(root.get(), "device", device);
+    cJSON_AddStringToObject(device, "board", BOARD_TYPE);
+    cJSON_AddStringToObject(device, "board_name", BOARD_NAME);
+    cJSON_AddStringToObject(device, "version", app_desc->version);
+    cJSON_AddStringToObject(device, "idf", app_desc->idf_ver);
+    cJSON_AddStringToObject(device, "language", Lang::CODE);
+    cJSON_AddStringToObject(device, "mac", SystemInfo::GetMacAddress().c_str());
+    cJSON_AddStringToObject(device, "reset_reason", Board::ResetReasonName(esp_reset_reason()));
+    cJSON_AddStringToObject(device, "state",
+                            DeviceStateName(Application::GetInstance().GetDeviceState()));
+
+    cJSON* network = cJSON_CreateObject();
+    cJSON_AddItemToObject(root.get(), "network", network);
+    bool connected = wifi.IsConnected();
+    cJSON_AddBoolToObject(network, "connected", connected);
+    cJSON_AddStringToObject(network, "ssid", connected ? wifi.GetSsid().c_str() : "");
+    cJSON_AddStringToObject(network, "ip", connected ? wifi.GetIpAddress().c_str() : "");
+    if (connected) {
+        cJSON_AddNumberToObject(network, "rssi", wifi.GetRssi());
+    } else {
+        cJSON_AddNullToObject(network, "rssi");
+    }
+
+    cJSON* audio = cJSON_CreateObject();
+    cJSON_AddItemToObject(root.get(), "audio", audio);
+    if (auto codec = board.GetAudioCodec()) {
+        cJSON_AddNumberToObject(audio, "volume", codec->output_volume());
+        cJSON_AddNumberToObject(audio, "input_sample_rate", codec->input_sample_rate());
+        cJSON_AddNumberToObject(audio, "output_sample_rate", codec->output_sample_rate());
+    }
+    cJSON* screen = cJSON_CreateObject();
+    cJSON_AddItemToObject(root.get(), "screen", screen);
+    if (auto backlight = board.GetBacklight()) {
+        cJSON_AddNumberToObject(screen, "brightness", backlight->brightness());
+    }
+    auto display = board.GetDisplay();
+    const char* theme = "";
+    if (display && display->GetTheme() != nullptr) {
+        theme = display->GetTheme()->name().c_str();
+        cJSON_AddNumberToObject(screen, "width", display->width());
+        cJSON_AddNumberToObject(screen, "height", display->height());
+    }
+    cJSON_AddStringToObject(screen, "theme", theme);
+
+    nvs_stats_t stats = {};
+    bool have_stats = nvs_get_stats(nullptr, &stats) == ESP_OK;
+    cJSON* memory = cJSON_CreateObject();
+    cJSON_AddItemToObject(root.get(), "memory", memory);
+    cJSON_AddNumberToObject(memory, "free_heap", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(memory, "total_heap", heap_caps_get_total_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(memory, "min_free_heap",
+                            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(memory, "free_psram", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    cJSON_AddNumberToObject(memory, "total_psram", heap_caps_get_total_size(MALLOC_CAP_SPIRAM));
+    cJSON_AddNumberToObject(memory, "nvs_used", have_stats ? stats.used_entries : 0);
+    cJSON_AddNumberToObject(memory, "nvs_total", have_stats ? stats.total_entries : 0);
+
+    return SendJson(req, root.get());
+}
+
+// ---- Home Assistant endpoints ----
+
+cJSON* BuildHaJson() {
+    HomeAssistantConfig config = PanelStorage::GetInstance().GetHomeAssistant();
+    cJSON* root = cJSON_CreateObject();
+    if (root == nullptr) {
+        return nullptr;
+    }
+    cJSON_AddStringToObject(root, "url", config.url.c_str());
+    cJSON_AddBoolToObject(root, "has_token", config.has_token);
+    return root;
+}
+
+esp_err_t HandleGetHa(httpd_req_t* req) {
+    CJsonUniquePtr root(BuildHaJson());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandlePutHa(httpd_req_t* req) {
+    std::string error;
+    CJsonUniquePtr body(ParseJsonBody(req, error));
+    if (!body || !cJSON_IsObject(body.get())) {
+        return SendError(req, "400 Bad Request", error.empty() ? "ожидается JSON-объект" : error);
+    }
+    std::optional<std::string> url;
+    std::optional<std::string> token;
+    if (!ParseOptionalString(body.get(), "url", url, error) ||
+        !ParseOptionalString(body.get(), "token", token, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    if (!url && !token) {
+        return SendError(req, "400 Bad Request", "нет полей url или token");
+    }
+    if (!PanelStorage::GetInstance().SaveHomeAssistant(url, token, &error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    CJsonUniquePtr root(BuildHaJson());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandleTestHa(httpd_req_t* req) {
+    auto& storage = PanelStorage::GetInstance();
+    HomeAssistantConfig config = storage.GetHomeAssistant();
+    std::string token = storage.GetHomeAssistantToken();
+
+    CJsonUniquePtr root(cJSON_CreateObject());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    auto result = [&](bool ok, int status, const std::string& message) {
+        cJSON_AddBoolToObject(root.get(), "ok", ok);
+        if (status > 0) {
+            cJSON_AddNumberToObject(root.get(), "status", status);
+        }
+        cJSON_AddStringToObject(root.get(), "message", message.c_str());
+        return SendJson(req, root.get());
+    };
+    if (config.url.empty()) {
+        return result(false, 0, "URL Home Assistant не задан");
+    }
+    if (token.empty()) {
+        return result(false, 0, "токен Home Assistant не задан");
+    }
+    std::string url;
+    std::string error;
+    if (!JoinUrlPath(config.url, "/api/", url, &error)) {
+        return result(false, 0, "некорректный URL: " + error);
+    }
+
+    auto network = Board::GetInstance().GetNetwork();
+    if (network == nullptr) {
+        return result(false, 0, "сеть недоступна");
+    }
+    auto http = network->CreateHttp(0);
+    if (!http) {
+        return result(false, 0, "не удалось создать HTTP-клиент");
+    }
+    http->SetTimeout(5000);
+    http->SetHeader("Authorization", "Bearer " + token);
+    http->SetHeader("Accept", "application/json");
+    http->SetHeader("User-Agent", SystemInfo::GetUserAgent());
+    auto opened = http->Open("GET", url);
+    if (!opened) {
+        ESP_LOGW(kTag, "Home Assistant check failed: %s", opened.error().Name());
+        return result(false, 0, std::string("сеть: ") + opened.error().Name());
+    }
+    auto status = http->GetStatusCode();
+    int status_code = status ? *status : 0;
+    if (status) {
+        char buffer[128];
+        http->Read(buffer, sizeof(buffer));
+    }
+    http->Close();
+    if (!status) {
+        return result(false, 0, "не удалось получить HTTP-ответ");
+    }
+    bool ok = status_code >= 200 && status_code < 300;
+    std::string message = "HTTP " + std::to_string(status_code);
+    if (status_code == 200 || status_code == 201) {
+        message = "API Home Assistant доступен";
+    } else if (status_code == 401) {
+        message = "неверный токен";
+    } else if (status_code == 403) {
+        message = "доступ запрещён";
+    }
+    return result(ok, status_code, message);
+}
+
+// ---- radio endpoints ----
+
+esp_err_t HandleGetRadio(httpd_req_t* req) {
+    auto stations = PanelStorage::GetInstance().LoadStations();
+    CJsonUniquePtr root(cJSON_CreateObject());
+    if (!root || !AddStationsArray(root.get(), stations)) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandleExportRadio(httpd_req_t* req) {
+    auto stations = PanelStorage::GetInstance().LoadStations();
+    CJsonUniquePtr root(cJSON_CreateObject());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    cJSON_AddNumberToObject(root.get(), "version", 1);
+    if (!AddStationsArray(root.get(), stations)) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandleCreateStation(httpd_req_t* req) {
+    std::string error;
+    CJsonUniquePtr body(ParseJsonBody(req, error));
+    if (!body || !cJSON_IsObject(body.get())) {
+        return SendError(req, "400 Bad Request", error.empty() ? "ожидается JSON-объект" : error);
+    }
+    std::string name;
+    std::string url;
+    std::optional<bool> favorite;
+    if (!ParseRequiredString(body.get(), "name", name, error) ||
+        !ParseRequiredString(body.get(), "url", url, error) ||
+        !ParseOptionalBool(body.get(), "favorite", favorite, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    if (!ValidateStationFields(name, url, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    auto& storage = PanelStorage::GetInstance();
+    auto stations = storage.LoadStations();
+    if (stations.size() >= kMaxStations) {
+        return SendError(req, "400 Bad Request", "достигнут лимит 32 станций");
+    }
+    RadioStation station;
+    station.id = storage.GenerateStationId(stations);
+    station.name = std::move(name);
+    station.url = std::move(url);
+    station.favorite = favorite.value_or(false);
+    stations.push_back(station);
+    if (!storage.SaveStations(stations, &error)) {
+        return SendError(req, "500 Internal Server Error", error);
+    }
+    CJsonUniquePtr root(cJSON_CreateObject());
+    cJSON* item = root ? StationToJson(station) : nullptr;
+    if (!root || !item) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    cJSON_AddItemToObject(root.get(), "station", item);
+    return SendJson(req, root.get(), "201 Created");
+}
+
+esp_err_t HandleUpdateStation(httpd_req_t* req) {
+    std::string error;
+    CJsonUniquePtr body(ParseJsonBody(req, error));
+    if (!body || !cJSON_IsObject(body.get())) {
+        return SendError(req, "400 Bad Request", error.empty() ? "ожидается JSON-объект" : error);
+    }
+    std::string id;
+    if (!ParseRequiredString(body.get(), "id", id, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    if (!IsValidStationId(id)) {
+        return SendError(req, "400 Bad Request", "некорректный id станции");
+    }
+    std::optional<std::string> name;
+    std::optional<std::string> url;
+    std::optional<bool> favorite;
+    if (!ParseOptionalString(body.get(), "name", name, error) ||
+        !ParseOptionalString(body.get(), "url", url, error) ||
+        !ParseOptionalBool(body.get(), "favorite", favorite, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    auto& storage = PanelStorage::GetInstance();
+    auto stations = storage.LoadStations();
+    auto it = std::find_if(stations.begin(), stations.end(),
+                           [&id](const RadioStation& s) { return s.id == id; });
+    if (it == stations.end()) {
+        return SendError(req, "404 Not Found", "станция не найдена");
+    }
+    if (name) {
+        it->name = *name;
+    }
+    if (url) {
+        it->url = *url;
+    }
+    if (favorite) {
+        it->favorite = *favorite;
+    }
+    if (!ValidateStationFields(it->name, it->url, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    if (!storage.SaveStations(stations, &error)) {
+        return SendError(req, "500 Internal Server Error", error);
+    }
+    CJsonUniquePtr root(cJSON_CreateObject());
+    cJSON* item = root ? StationToJson(*it) : nullptr;
+    if (!root || !item) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    cJSON_AddItemToObject(root.get(), "station", item);
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandleDeleteStation(httpd_req_t* req) {
+    std::string id = GetQueryParam(req, "id");
+    if (!IsValidStationId(id)) {
+        return SendError(req, "400 Bad Request", "некорректный id станции");
+    }
+    auto& storage = PanelStorage::GetInstance();
+    auto stations = storage.LoadStations();
+    auto it = std::find_if(stations.begin(), stations.end(),
+                           [&id](const RadioStation& s) { return s.id == id; });
+    if (it == stations.end()) {
+        return SendError(req, "404 Not Found", "станция не найдена");
+    }
+    stations.erase(it);
+    std::string error;
+    if (!storage.SaveStations(stations, &error)) {
+        return SendError(req, "500 Internal Server Error", error);
+    }
+    return SendJsonString(req, "{\"ok\":true}");
+}
+
+esp_err_t HandleImportRadio(httpd_req_t* req) {
+    std::string error;
+    CJsonUniquePtr body(ParseJsonBody(req, error));
+    if (!body || !cJSON_IsObject(body.get())) {
+        return SendError(req, "400 Bad Request", error.empty() ? "ожидается JSON-объект" : error);
+    }
+    const cJSON* array = cJSON_GetObjectItemCaseSensitive(body.get(), "stations");
+    if (!cJSON_IsArray(array)) {
+        return SendError(req, "400 Bad Request", "поле stations должно быть массивом");
+    }
+    auto& storage = PanelStorage::GetInstance();
+    std::vector<RadioStation> stations;
+    const cJSON* item = nullptr;
+    cJSON_ArrayForEach (item, array) {
+        if (!cJSON_IsObject(item)) {
+            return SendError(req, "400 Bad Request", "элемент списка станций должен быть объектом");
+        }
+        if (stations.size() >= kMaxStations) {
+            return SendError(req, "400 Bad Request", "слишком много станций (максимум 32)");
+        }
+        RadioStation station;
+        if (!ParseRequiredString(item, "name", station.name, error) ||
+            !ParseRequiredString(item, "url", station.url, error)) {
+            return SendError(req, "400 Bad Request", error);
+        }
+        const cJSON* fav = cJSON_GetObjectItemCaseSensitive(item, "favorite");
+        station.favorite = cJSON_IsTrue(fav);
+        const cJSON* id = cJSON_GetObjectItemCaseSensitive(item, "id");
+        if (cJSON_IsString(id) && id->valuestring != nullptr && IsValidStationId(id->valuestring)) {
+            station.id = id->valuestring;
+        }
+        bool duplicate = !station.id.empty() && std::any_of(stations.begin(), stations.end(),
+                                                            [&station](const RadioStation& s) {
+                                                                return s.id == station.id;
+                                                            });
+        if (station.id.empty() || duplicate) {
+            station.id = storage.GenerateStationId(stations);
+        }
+        if (!ValidateStationFields(station.name, station.url, error)) {
+            return SendError(req, "400 Bad Request", error);
+        }
+        stations.push_back(std::move(station));
+    }
+    if (!storage.SaveStations(stations, &error)) {
+        return SendError(req, "500 Internal Server Error", error);
+    }
+    CJsonUniquePtr root(cJSON_CreateObject());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    cJSON_AddBoolToObject(root.get(), "ok", true);
+    cJSON_AddNumberToObject(root.get(), "count", static_cast<double>(stations.size()));
+    if (!AddStationsArray(root.get(), stations)) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandleCheckRadioUrl(httpd_req_t* req) {
+    std::string error;
+    CJsonUniquePtr body(ParseJsonBody(req, error));
+    if (!body || !cJSON_IsObject(body.get())) {
+        return SendError(req, "400 Bad Request", error.empty() ? "ожидается JSON-объект" : error);
+    }
+    std::string url;
+    if (!ParseRequiredString(body.get(), "url", url, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    CJsonUniquePtr root(cJSON_CreateObject());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    auto result = [&](bool ok, int status, const std::string& message,
+                      const std::string& content_type) {
+        cJSON_AddBoolToObject(root.get(), "ok", ok);
+        if (status > 0) {
+            cJSON_AddNumberToObject(root.get(), "status", status);
+        }
+        cJSON_AddStringToObject(root.get(), "message", message.c_str());
+        if (!content_type.empty()) {
+            cJSON_AddStringToObject(root.get(), "content_type", content_type.c_str());
+        }
+        return SendJson(req, root.get());
+    };
+    auto network = Board::GetInstance().GetNetwork();
+    if (network == nullptr) {
+        return result(false, 0, "сеть недоступна", "");
+    }
+
+    std::string current = url;
+    std::string content_type;
+    int status_code = 0;
+    for (int redirect = 0; redirect <= 3; redirect++) {
+        ParsedUrl parsed;
+        if (!ParseHttpUrl(current, false, parsed, &error, kMaxStationUrl)) {
+            return result(false, 0, error, "");
+        }
+        auto http = network->CreateHttp(0);
+        if (!http) {
+            return result(false, 0, "не удалось создать HTTP-клиент", "");
+        }
+        http->SetTimeout(4000);
+        http->SetHeader("User-Agent", SystemInfo::GetUserAgent());
+        auto opened = http->Open("GET", current);
+        if (!opened) {
+            return result(false, 0, std::string("сеть: ") + opened.error().Name(), "");
+        }
+        auto status = http->GetStatusCode();
+        if (!status) {
+            http->Close();
+            return result(false, 0, "не удалось получить HTTP-ответ", "");
+        }
+        status_code = *status;
+        content_type = http->GetResponseHeader("Content-Type");
+        if (status_code == 301 || status_code == 302 || status_code == 303 || status_code == 307 ||
+            status_code == 308) {
+            std::string location = http->GetResponseHeader("Location");
+            http->Close();
+            if (redirect == 3) {
+                return result(false, status_code, "слишком много редиректов", "");
+            }
+            if (!ResolveRedirect(current, location, current, &error)) {
+                return result(false, status_code, "некорректный редирект: " + error, "");
+            }
+            continue;
+        }
+        char buffer[128];
+        http->Read(buffer, sizeof(buffer));
+        http->Close();
+        bool ok = status_code >= 200 && status_code < 300;
+        std::string message = ok ? "OK" : ("HTTP " + std::to_string(status_code));
+        return result(ok, status_code, message, content_type);
+    }
+    return result(false, status_code, "слишком много редиректов", "");
+}
+
+// ---- weather endpoints ----
+
+cJSON* BuildWeatherJson() {
+    WeatherConfig config = PanelStorage::GetInstance().GetWeather();
+    cJSON* root = cJSON_CreateObject();
+    if (root == nullptr) {
+        return nullptr;
+    }
+    cJSON_AddStringToObject(root, "source", config.source.c_str());
+    cJSON_AddStringToObject(root, "city", config.city.c_str());
+    cJSON_AddBoolToObject(root, "has_key", config.has_key);
+    cJSON_AddStringToObject(root, "status", config.status.c_str());
+    cJSON_AddNumberToObject(root, "updated_at", static_cast<double>(config.updated_at));
+    return root;
+}
+
+esp_err_t HandleGetWeather(httpd_req_t* req) {
+    CJsonUniquePtr root(BuildWeatherJson());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandlePutWeather(httpd_req_t* req) {
+    std::string error;
+    CJsonUniquePtr body(ParseJsonBody(req, error));
+    if (!body || !cJSON_IsObject(body.get())) {
+        return SendError(req, "400 Bad Request", error.empty() ? "ожидается JSON-объект" : error);
+    }
+    std::optional<std::string> source;
+    std::optional<std::string> city;
+    std::optional<std::string> key;
+    if (!ParseOptionalString(body.get(), "source", source, error) ||
+        !ParseOptionalString(body.get(), "city", city, error) ||
+        !ParseOptionalString(body.get(), "key", key, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    if (!source && !city && !key) {
+        return SendError(req, "400 Bad Request", "нет полей source, city или key");
+    }
+    if (!PanelStorage::GetInstance().SaveWeather(source, city, key, &error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    CJsonUniquePtr root(BuildWeatherJson());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    return SendJson(req, root.get());
+}
+
+template <esp_err_t (*Handler)(httpd_req_t*)>
+esp_err_t Guarded(httpd_req_t* req) {
+    if (!RequireWriteGuard(req)) {
+        return ESP_OK;
+    }
+    return Handler(req);
+}
+
+struct HandlerEntry {
+    const char* uri;
+    httpd_method_t method;
+    esp_err_t (*handler)(httpd_req_t*);
+};
+
+const HandlerEntry kHandlers[] = {
+    {"/", HTTP_GET, HandleIndex},
+    {"/api/v1/status", HTTP_GET, HandleStatus},
+    {"/api/v1/settings", HTTP_GET, HandleGetSettings},
+    {"/api/v1/settings", HTTP_PUT, Guarded<HandlePutSettings>},
+    {"/api/v1/reboot", HTTP_POST, Guarded<HandleReboot>},
+    {"/api/v1/home-assistant", HTTP_GET, HandleGetHa},
+    {"/api/v1/home-assistant", HTTP_PUT, Guarded<HandlePutHa>},
+    {"/api/v1/home-assistant/test", HTTP_POST, Guarded<HandleTestHa>},
+    {"/api/v1/radio", HTTP_GET, HandleGetRadio},
+    {"/api/v1/radio/export", HTTP_GET, HandleExportRadio},
+    {"/api/v1/radio/stations", HTTP_POST, Guarded<HandleCreateStation>},
+    {"/api/v1/radio/stations", HTTP_PUT, Guarded<HandleUpdateStation>},
+    {"/api/v1/radio/stations", HTTP_DELETE, Guarded<HandleDeleteStation>},
+    {"/api/v1/radio/import", HTTP_POST, Guarded<HandleImportRadio>},
+    {"/api/v1/radio/check", HTTP_POST, Guarded<HandleCheckRadioUrl>},
+    {"/api/v1/weather", HTTP_GET, HandleGetWeather},
+    {"/api/v1/weather", HTTP_PUT, Guarded<HandlePutWeather>},
+};
+
+}  // namespace
+
+PanelServer& PanelServer::GetInstance() {
+    static PanelServer instance;
+    return instance;
+}
+
+bool PanelServer::IsRunning() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return server_ != nullptr;
+}
+
+void PanelServer::Start() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (server_ != nullptr) {
+        return;
+    }
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.server_port = 80;
+    config.max_uri_handlers = 24;
+    config.stack_size = 8192;
+    config.max_open_sockets = 4;
+    config.lru_purge_enable = true;
+    config.recv_wait_timeout = 5;
+    config.send_wait_timeout = 5;
+    esp_err_t err = httpd_start(&server_, &config);
+    if (err != ESP_OK) {
+        server_ = nullptr;
+        ESP_LOGE(kTag, "Failed to start local panel: %s", esp_err_to_name(err));
+        return;
+    }
+    for (const auto& entry : kHandlers) {
+        httpd_uri_t uri = {};
+        uri.uri = entry.uri;
+        uri.method = entry.method;
+        uri.handler = entry.handler;
+        uri.user_ctx = nullptr;
+        err = httpd_register_uri_handler(server_, &uri);
+        if (err != ESP_OK) {
+            ESP_LOGE(kTag, "Failed to register %s: %s", entry.uri, esp_err_to_name(err));
+            httpd_stop(server_);
+            server_ = nullptr;
+            return;
+        }
+    }
+    ESP_LOGI(kTag, "Local panel started on port 80");
+}
+
+void PanelServer::Stop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (server_ == nullptr) {
+        return;
+    }
+    httpd_stop(server_);
+    server_ = nullptr;
+    ESP_LOGI(kTag, "Local panel stopped");
+}
+
+}  // namespace panel

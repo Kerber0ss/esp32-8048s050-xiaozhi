@@ -1,0 +1,545 @@
+#include "panel_ui.h"
+
+namespace panel {
+
+const char kPanelHtml[] = R"PANELHTML(<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Панель устройства</title>
+<style>
+:root{color-scheme:dark light;--bg:#111418;--card:#1b2027;--text:#e8edf2;--muted:#93a0ae;--accent:#4fa3ff;--border:#2a323c;--danger:#e25d5d;--ok:#52c41a}
+@media (prefers-color-scheme:light){:root{--bg:#f2f4f7;--card:#fff;--text:#1b2027;--muted:#5c6b7a;--border:#d8dee6}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.45}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+h1{font-size:18px;margin:0}
+h2{font-size:16px;margin:0 0 12px}
+nav{display:flex;gap:6px;padding:10px 20px;overflow-x:auto;border-bottom:1px solid var(--border)}
+nav button{background:transparent;border:1px solid transparent;color:var(--muted);padding:8px 14px;border-radius:8px;cursor:pointer;font-size:14px;white-space:nowrap}
+nav button.active{color:var(--text);border-color:var(--border);background:var(--card)}
+main{max-width:960px;margin:0 auto;padding:18px 20px 48px}
+.tab{display:none}.tab.active{display:block}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 18px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.row.between{justify-content:space-between}
+label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--muted)}
+input,select{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:14px;min-width:0}
+input[type=range]{padding:0;width:100%;accent-color:var(--accent)}
+input[type=checkbox]{accent-color:var(--accent)}
+button.btn{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px 14px;font-size:14px;cursor:pointer}
+button.btn.secondary{background:transparent;color:var(--text);border:1px solid var(--border)}
+button.btn.danger{background:var(--danger)}
+button.btn:disabled{opacity:.5;cursor:default}
+.kv{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid var(--border);font-size:14px}
+.kv:last-child{border-bottom:0}
+.kv span:first-child{color:var(--muted)}
+.pill{font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid var(--border);color:var(--muted)}
+.pill.ok{color:var(--ok);border-color:var(--ok)}
+.pill.err{color:var(--danger);border-color:var(--danger)}
+.hint{font-size:12px;color:var(--muted);margin:6px 0 0}
+.station{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.station:last-child{border-bottom:0}
+.station .info{flex:1;min-width:180px}
+.station .name{font-weight:600}
+.station .url{font-size:12px;color:var(--muted);word-break:break-all}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%) translateY(80px);background:var(--card);border:1px solid var(--border);padding:10px 16px;border-radius:10px;opacity:0;transition:.2s;max-width:90vw;z-index:10;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+#toast.show{transform:translateX(-50%);opacity:1}
+#toast.err{border-color:var(--danger)}
+@media (max-width:520px){header{padding:12px 14px}nav{padding:8px 14px}main{padding:14px}}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="device-title">Панель устройства</h1>
+  <span id="conn" class="pill">подключение…</span>
+</header>
+<nav>
+  <button data-tab="device" class="active">Устройство</button>
+  <button data-tab="ha">Home Assistant</button>
+  <button data-tab="radio">Радио</button>
+  <button data-tab="weather">Погода</button>
+</nav>
+<main>
+<section id="tab-device" class="tab active">
+  <div class="card">
+    <h2>Управление</h2>
+    <div class="grid">
+      <label>Громкость <span id="volume-val">–</span><input id="volume" type="range" min="0" max="100" step="1"></label>
+      <label>Яркость <span id="brightness-val">–</span><input id="brightness" type="range" min="1" max="100" step="1"></label>
+      <label>Тема
+        <select id="theme"><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
+      </label>
+    </div>
+    <p class="hint">Изменения применяются сразу и сохраняются в NVS. Тема применяется к экрану устройства.</p>
+  </div>
+  <div class="card">
+    <h2>Состояние</h2>
+    <div class="grid">
+      <div>
+        <div class="kv"><span>Состояние</span><span id="st-state">–</span></div>
+        <div class="kv"><span>Версия</span><span id="st-version">–</span></div>
+        <div class="kv"><span>Плата</span><span id="st-board">–</span></div>
+        <div class="kv"><span>IDF</span><span id="st-idf">–</span></div>
+        <div class="kv"><span>Язык</span><span id="st-language">–</span></div>
+        <div class="kv"><span>Перезапуск</span><span id="st-reset">–</span></div>
+      </div>
+      <div>
+        <div class="kv"><span>Wi-Fi</span><span id="st-ssid">–</span></div>
+        <div class="kv"><span>IP</span><span id="st-ip">–</span></div>
+        <div class="kv"><span>RSSI</span><span id="st-rssi">–</span></div>
+        <div class="kv"><span>MAC</span><span id="st-mac">–</span></div>
+        <div class="kv"><span>RAM свободно</span><span id="st-heap">–</span></div>
+        <div class="kv"><span>PSRAM свободно</span><span id="st-psram">–</span></div>
+        <div class="kv"><span>NVS занято</span><span id="st-nvs">–</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="row between">
+      <div><h2 style="margin:0">Питание</h2><p class="hint">Перезагрузка прервёт текущий разговор.</p></div>
+      <button id="reboot" class="btn danger">Перезагрузить</button>
+    </div>
+  </div>
+  <p class="hint">Wake word и аватар появятся в следующих этапах; управление агентом/голосом — в консоли xiaozhi.me.</p>
+</section>
+
+<section id="tab-ha" class="tab">
+  <div class="card">
+    <h2>Home Assistant</h2>
+    <div class="grid">
+      <label>URL сервера<input id="ha-url" type="url" placeholder="http://192.168.1.10:8123" autocomplete="off"></label>
+      <label>Долгосрочный токен<input id="ha-token" type="password" placeholder="введите новый токен" autocomplete="new-password"></label>
+    </div>
+    <p class="hint" id="ha-token-state">–</p>
+    <div class="row" style="margin-top:12px">
+      <button id="ha-save" class="btn">Сохранить</button>
+      <button id="ha-clear" class="btn secondary">Удалить токен</button>
+      <button id="ha-test" class="btn secondary">Проверить соединение</button>
+    </div>
+    <p class="hint" id="ha-result"></p>
+  </div>
+</section>
+
+<section id="tab-radio" class="tab">
+  <div class="card">
+    <div class="row between" style="margin-bottom:10px">
+      <h2 style="margin:0">Станции</h2>
+      <div class="row">
+        <button id="radio-export" class="btn secondary">Экспорт</button>
+        <label class="btn secondary" style="flex-direction:row;cursor:pointer">Импорт<input id="radio-import-file" type="file" accept="application/json,.json" hidden></label>
+      </div>
+    </div>
+    <div id="radio-list"><p class="hint">Загрузка…</p></div>
+    <p class="hint" id="radio-status"></p>
+  </div>
+  <div class="card">
+    <h2 id="radio-form-title">Добавить станцию</h2>
+    <div class="grid">
+      <label>Название<input id="radio-name" maxlength="64" autocomplete="off"></label>
+      <label>URL потока<input id="radio-url" type="url" maxlength="512" placeholder="https://example.com/stream.mp3" autocomplete="off"></label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label style="flex-direction:row;align-items:center"><input id="radio-favorite" type="checkbox"> В избранном</label>
+      <button id="radio-save" class="btn">Сохранить</button>
+      <button id="radio-cancel" class="btn secondary" hidden>Отмена</button>
+      <button id="radio-check" class="btn secondary">Проверить URL</button>
+    </div>
+    <p class="hint" id="radio-check-result"></p>
+    <p class="hint">Воспроизведение станций появится в этапе 6. Ссылки должны быть публичными http(s) URL.</p>
+  </div>
+</section>
+
+<section id="tab-weather" class="tab">
+  <div class="card">
+    <h2>Погода</h2>
+    <div class="grid">
+      <label>Источник
+        <select id="weather-source">
+          <option value="open-meteo">Open-Meteo</option>
+          <option value="met-no">MET Norway</option>
+          <option value="yandex">Яндекс.Погода</option>
+        </select>
+      </label>
+      <label>Город по умолчанию<input id="weather-city" maxlength="64" autocomplete="off"></label>
+      <label>Ключ API<input id="weather-key" type="password" placeholder="введите новый ключ" autocomplete="new-password"></label>
+    </div>
+    <p class="hint" id="weather-key-state">–</p>
+    <div class="row" style="margin-top:12px">
+      <button id="weather-save" class="btn">Сохранить</button>
+      <button id="weather-clear" class="btn secondary">Удалить ключ</button>
+    </div>
+    <p class="hint" id="weather-status"></p>
+    <p class="hint">Ключ не возвращается в API и не попадает в логи. Прогноз и виджет появятся в этапе 7.</p>
+  </div>
+</section>
+</main>
+<div id="toast"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+let activeTab = 'device';
+let toastTimer = null;
+
+function showToast(message, isError) {
+  const el = $('toast');
+  el.textContent = message;
+  el.className = 'show' + (isError ? ' err' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = ''; }, 3500);
+}
+
+async function api(method, path, body) {
+  const options = { method, credentials: 'same-origin', headers: { 'X-Panel-Request': '1' } };
+  if (body !== undefined) {
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
+  const text = await response.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) { data = { error: text }; }
+  if (!response.ok) {
+    throw new Error((data && data.error) ? data.error : ('HTTP ' + response.status));
+  }
+  return data;
+}
+
+function setConn(ok, text) {
+  const el = $('conn');
+  el.textContent = text;
+  el.className = 'pill ' + (ok ? 'ok' : 'err');
+}
+
+function fmtBytes(value) {
+  if (!Number.isFinite(value)) return '–';
+  if (value >= 1048576) return (value / 1048576).toFixed(2) + ' МиБ';
+  if (value >= 1024) return (value / 1024).toFixed(1) + ' КиБ';
+  return value + ' Б';
+}
+
+const stateNames = {
+  starting: 'запуск', wificonfiguring: 'настройка Wi-Fi', idle: 'ожидание',
+  connecting: 'соединение', listening: 'слушаю', speaking: 'говорю',
+  notifying: 'уведомление', upgrading: 'обновление', activating: 'активация',
+  audiotesting: 'тест аудио', fatalerror: 'ошибка'
+};
+
+async function loadStatus() {
+  try {
+    const s = await api('GET', '/api/v1/status');
+    setConn(true, 'на связи');
+    $('device-title').textContent = 'ESP32-8048S050C — ' + (s.network && s.network.ip ? s.network.ip : 'панель');
+    $('st-state').textContent = stateNames[s.state] || s.state || '–';
+    $('st-version').textContent = (s.device.version || '–') + (s.device.idf ? ' / IDF ' + s.device.idf : '');
+    $('st-board').textContent = s.device.board_name || s.device.board || '–';
+    $('st-idf').textContent = s.device.idf || '–';
+    $('st-language').textContent = s.device.language || '–';
+    $('st-reset').textContent = s.device.reset_reason || '–';
+    $('st-ssid').textContent = (s.network && s.network.ssid) || '–';
+    $('st-ip').textContent = (s.network && s.network.ip) || '–';
+    $('st-rssi').textContent = s.network && Number.isFinite(s.network.rssi) ? s.network.rssi + ' дБм' : '–';
+    $('st-mac').textContent = s.device.mac || '–';
+    $('st-heap').textContent = fmtBytes(s.memory.free_heap) + ' из ' + fmtBytes(s.memory.total_heap);
+    $('st-psram').textContent = fmtBytes(s.memory.free_psram) + ' из ' + fmtBytes(s.memory.total_psram);
+    $('st-nvs').textContent = s.memory.nvs_used + ' / ' + s.memory.nvs_total + ' записей';
+    if (document.activeElement !== $('volume')) {
+      $('volume').value = s.audio.volume;
+      $('volume-val').textContent = s.audio.volume + '%';
+    }
+    if (document.activeElement !== $('brightness')) {
+      $('brightness').value = s.screen.brightness;
+      $('brightness-val').textContent = s.screen.brightness + '%';
+    }
+    if (document.activeElement !== $('theme')) {
+      $('theme').value = s.screen.theme || 'light';
+    }
+  } catch (e) {
+    setConn(false, 'нет связи');
+  }
+}
+
+async function applySetting(patch) {
+  try {
+    const s = await api('PUT', '/api/v1/settings', patch);
+    $('volume').value = s.audio.volume;
+    $('volume-val').textContent = s.audio.volume + '%';
+    $('brightness').value = s.screen.brightness;
+    $('brightness-val').textContent = s.screen.brightness + '%';
+    $('theme').value = s.screen.theme;
+    showToast('Сохранено');
+  } catch (e) {
+    showToast(e.message, true);
+    loadStatus();
+  }
+}
+
+$('volume').addEventListener('input', () => { $('volume-val').textContent = $('volume').value + '%'; });
+$('brightness').addEventListener('input', () => { $('brightness-val').textContent = $('brightness').value + '%'; });
+$('volume').addEventListener('change', () => applySetting({ volume: Number($('volume').value) }));
+$('brightness').addEventListener('change', () => applySetting({ brightness: Number($('brightness').value) }));
+$('theme').addEventListener('change', () => applySetting({ theme: $('theme').value }));
+$('reboot').addEventListener('click', async () => {
+  if (!confirm('Перезагрузить устройство?')) return;
+  try {
+    await api('POST', '/api/v1/reboot');
+    showToast('Перезагрузка…');
+  } catch (e) {
+    // The board may restart before the HTTP response reaches the browser.
+    if (e instanceof TypeError) showToast('Перезагрузка…');
+    else showToast(e.message, true);
+  }
+});
+
+async function loadHa() {
+  try {
+    const c = await api('GET', '/api/v1/home-assistant');
+    $('ha-url').value = c.url || '';
+    $('ha-token').value = '';
+    $('ha-token-state').textContent = c.has_token ? 'Токен сохранён на устройстве (не отображается).' : 'Токен не задан.';
+  } catch (e) { showToast(e.message, true); }
+}
+$('ha-save').addEventListener('click', async () => {
+  const body = { url: $('ha-url').value.trim() };
+  const token = $('ha-token').value;
+  if (token) body.token = token;
+  try {
+    await api('PUT', '/api/v1/home-assistant', body);
+    $('ha-token').value = '';
+    $('ha-result').textContent = '';
+    showToast('Настройки Home Assistant сохранены');
+    loadHa();
+  } catch (e) { showToast(e.message, true); }
+});
+$('ha-clear').addEventListener('click', async () => {
+  if (!confirm('Удалить сохранённый токен Home Assistant?')) return;
+  try {
+    await api('PUT', '/api/v1/home-assistant', { token: '' });
+    showToast('Токен удалён');
+    loadHa();
+  } catch (e) { showToast(e.message, true); }
+});
+$('ha-test').addEventListener('click', async () => {
+  const btn = $('ha-test');
+  btn.disabled = true;
+  $('ha-result').textContent = 'Проверка…';
+  try {
+    const r = await api('POST', '/api/v1/home-assistant/test');
+    $('ha-result').textContent = r.ok ? ('Успешно: ' + r.message) : ('Ошибка: ' + r.message);
+  } catch (e) {
+    $('ha-result').textContent = 'Ошибка: ' + e.message;
+  } finally { btn.disabled = false; }
+});
+
+let stations = [];
+let editingId = null;
+
+function renderStations() {
+  const list = $('radio-list');
+  list.textContent = '';
+  if (!stations.length) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = 'Станций пока нет.';
+    list.appendChild(p);
+    return;
+  }
+  for (const station of stations) {
+    const row = document.createElement('div');
+    row.className = 'station';
+    const fav = document.createElement('input');
+    fav.type = 'checkbox';
+    fav.checked = !!station.favorite;
+    fav.title = 'Избранное';
+    fav.addEventListener('change', () => updateStation(station.id, { favorite: fav.checked }));
+    const info = document.createElement('div');
+    info.className = 'info';
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = station.name;
+    const url = document.createElement('div');
+    url.className = 'url';
+    url.textContent = station.url;
+    info.append(name, url);
+    const edit = document.createElement('button');
+    edit.className = 'btn secondary';
+    edit.textContent = 'Изменить';
+    edit.addEventListener('click', () => startEdit(station));
+    const del = document.createElement('button');
+    del.className = 'btn danger';
+    del.textContent = 'Удалить';
+    del.addEventListener('click', () => deleteStation(station));
+    row.append(fav, info, edit, del);
+    list.appendChild(row);
+  }
+}
+
+async function loadStations() {
+  try {
+    const data = await api('GET', '/api/v1/radio');
+    stations = data.stations || [];
+    renderStations();
+  } catch (e) {
+    $('radio-status').textContent = 'Ошибка загрузки: ' + e.message;
+  }
+}
+
+function resetRadioForm() {
+  editingId = null;
+  $('radio-form-title').textContent = 'Добавить станцию';
+  $('radio-name').value = '';
+  $('radio-url').value = '';
+  $('radio-favorite').checked = false;
+  $('radio-cancel').hidden = true;
+}
+
+function startEdit(station) {
+  editingId = station.id;
+  $('radio-form-title').textContent = 'Изменить станцию';
+  $('radio-name').value = station.name;
+  $('radio-url').value = station.url;
+  $('radio-favorite').checked = !!station.favorite;
+  $('radio-cancel').hidden = false;
+  $('radio-name').focus();
+}
+
+$('radio-cancel').addEventListener('click', resetRadioForm);
+$('radio-save').addEventListener('click', async () => {
+  const body = {
+    name: $('radio-name').value.trim(),
+    url: $('radio-url').value.trim(),
+    favorite: $('radio-favorite').checked
+  };
+  try {
+    if (editingId) {
+      body.id = editingId;
+      await api('PUT', '/api/v1/radio/stations', body);
+    } else {
+      await api('POST', '/api/v1/radio/stations', body);
+    }
+    resetRadioForm();
+    $('radio-status').textContent = '';
+    showToast('Список станций сохранён');
+    loadStations();
+  } catch (e) { showToast(e.message, true); }
+});
+$('radio-check').addEventListener('click', async () => {
+  const btn = $('radio-check');
+  btn.disabled = true;
+  $('radio-check-result').textContent = 'Проверка URL…';
+  try {
+    const r = await api('POST', '/api/v1/radio/check', { url: $('radio-url').value.trim() });
+    $('radio-check-result').textContent = r.ok
+      ? ('Доступно: HTTP ' + r.status + (r.content_type ? ', ' + r.content_type : ''))
+      : ('Недоступно: ' + r.message);
+  } catch (e) {
+    $('radio-check-result').textContent = 'Ошибка: ' + e.message;
+  } finally { btn.disabled = false; }
+});
+
+async function updateStation(id, patch) {
+  const station = stations.find(s => s.id === id);
+  if (!station) return;
+  try {
+    await api('PUT', '/api/v1/radio/stations', Object.assign({ id, name: station.name, url: station.url, favorite: station.favorite }, patch));
+    showToast('Сохранено');
+    loadStations();
+  } catch (e) { showToast(e.message, true); loadStations(); }
+}
+
+async function deleteStation(station) {
+  if (!confirm('Удалить станцию «' + station.name + '»?')) return;
+  try {
+    await api('DELETE', '/api/v1/radio/stations?id=' + encodeURIComponent(station.id));
+    showToast('Станция удалена');
+    loadStations();
+  } catch (e) { showToast(e.message, true); }
+}
+
+$('radio-export').addEventListener('click', async () => {
+  try {
+    const data = await api('GET', '/api/v1/radio/export');
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'radio-stations.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  } catch (e) { showToast(e.message, true); }
+});
+
+$('radio-import-file').addEventListener('change', async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    const list = Array.isArray(parsed) ? parsed : parsed.stations;
+    if (!Array.isArray(list)) throw new Error('Ожидается массив станций');
+    if (!confirm('Заменить текущий список станций импортом (' + list.length + ')?')) return;
+    await api('POST', '/api/v1/radio/import', { stations: list });
+    showToast('Импорт выполнен');
+    loadStations();
+  } catch (e) {
+    showToast('Ошибка импорта: ' + e.message, true);
+  } finally {
+    event.target.value = '';
+  }
+});
+
+async function loadWeather() {
+  try {
+    const w = await api('GET', '/api/v1/weather');
+    $('weather-source').value = w.source || 'open-meteo';
+    $('weather-city').value = w.city || '';
+    $('weather-key').value = '';
+    $('weather-key-state').textContent = w.has_key ? 'Ключ сохранён на устройстве (не отображается).' : 'Ключ не задан.';
+    let status = 'Источник: ' + w.source + ', город: ' + (w.city || 'не выбран');
+    if (w.status) status += ', статус: ' + w.status;
+    if (w.updated_at) status += ', обновлено: ' + new Date(w.updated_at * 1000).toLocaleString();
+    $('weather-status').textContent = status;
+  } catch (e) { showToast(e.message, true); }
+}
+$('weather-save').addEventListener('click', async () => {
+  const body = { source: $('weather-source').value, city: $('weather-city').value.trim() };
+  const key = $('weather-key').value;
+  if (key) body.key = key;
+  try {
+    await api('PUT', '/api/v1/weather', body);
+    $('weather-key').value = '';
+    showToast('Настройки погоды сохранены');
+    loadWeather();
+  } catch (e) { showToast(e.message, true); }
+});
+$('weather-clear').addEventListener('click', async () => {
+  if (!confirm('Удалить сохранённый ключ погоды?')) return;
+  try {
+    await api('PUT', '/api/v1/weather', { key: '' });
+    showToast('Ключ удалён');
+    loadWeather();
+  } catch (e) { showToast(e.message, true); }
+});
+
+document.querySelectorAll('nav button').forEach((button) => {
+  button.addEventListener('click', () => {
+    activeTab = button.dataset.tab;
+    document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b === button));
+    document.querySelectorAll('.tab').forEach(tab => tab.classList.toggle('active', tab.id === 'tab-' + activeTab));
+    if (activeTab === 'device') loadStatus();
+    if (activeTab === 'ha') loadHa();
+    if (activeTab === 'radio') loadStations();
+    if (activeTab === 'weather') loadWeather();
+  });
+});
+
+loadStatus();
+loadHa();
+loadStations();
+loadWeather();
+setInterval(() => { if (activeTab === 'device' && !document.hidden) loadStatus(); }, 5000);
+</script>
+</body>
+</html>
+)PANELHTML";
+
+}  // namespace panel

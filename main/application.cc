@@ -7,6 +7,7 @@
 #include "display.h"
 #include "mcp_server.h"
 #include "mqtt_protocol.h"
+#include "panel/panel_server.h"
 #include "settings.h"
 #include "system_info.h"
 #include "text_glyph_payload.h"
@@ -16,6 +17,7 @@
 #include <esp_log.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
+#include <wifi_manager.h>
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -155,10 +157,14 @@ void Application::Initialize() {
                 break;
             }
             case NetworkEvent::Disconnected:
+                // Stop synchronously so the WiFi configuration AP can bind port 80
+                // before its own web server starts.
+                panel::PanelServer::GetInstance().Stop();
                 xEventGroupSetBits(event_group_, MAIN_EVENT_NETWORK_DISCONNECTED);
                 break;
             case NetworkEvent::WifiConfigModeEnter:
-                // WiFi config mode enter is handled by WifiBoard internally
+                // The configuration portal owns port 80 while in AP mode.
+                panel::PanelServer::GetInstance().Stop();
                 break;
             case NetworkEvent::WifiConfigModeExit:
                 // WiFi config mode exit is handled by WifiBoard internally
@@ -316,6 +322,11 @@ void Application::Run() {
 
 void Application::HandleNetworkConnectedEvent() {
     ESP_LOGI(TAG, "Network connected");
+    panel::PanelServer::GetInstance().Start();
+    auto& wifi = WifiManager::GetInstance();
+    if (wifi.IsConnected()) {
+        ESP_LOGI(TAG, "Local panel: http://%s/", wifi.GetIpAddress().c_str());
+    }
     auto state = GetDeviceState();
 
     if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
@@ -342,6 +353,7 @@ void Application::HandleNetworkConnectedEvent() {
 }
 
 void Application::HandleNetworkDisconnectedEvent() {
+    panel::PanelServer::GetInstance().Stop();
     // Close current conversation when network disconnected
     auto state = GetDeviceState();
     if (state == kDeviceStateNotifying) {
