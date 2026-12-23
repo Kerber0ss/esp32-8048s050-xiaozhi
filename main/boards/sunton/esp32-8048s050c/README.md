@@ -158,6 +158,54 @@ panel and its wake-word API were verified on the physical board. The web panel
 does not expose the pairing code; it is shown on the device display only
 (see below).
 
+## Experimental avatar-storage variant
+
+`esp32-8048s050c-voice-avatar-storage` is the standard voice build with a
+different partition table, prepared for the single-avatar storage step:
+
+```sh
+python scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice-avatar-storage --language ru-RU
+```
+
+It packages the same settings and the same 8 WakeNet models as the voice
+variant. The only difference is `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME`
+pointing at `partitions/v2/16m_sunton_avatar.csv`:
+
+- Everything from `nvs` through `ota_1` keeps the name, type, subtype,
+  offset and size of the standard `partitions/v2/16m.csv`: the OTA slots
+  stay at `0x20000`/`0x410000` with `0x3f0000` each. The identical slot
+  geometry preserves the OTA layout, but it is not by itself a compatibility
+  guarantee for app-only updates between the two tables, whose assets sizes
+  differ.
+- `assets` keeps offset `0x800000` but shrinks from 8 MiB to `0x780000`
+  (7.5 MiB). The voice build packs about 3.5 MiB of assets, so the smaller
+  partition still fits with room to spare.
+- The new tail `avatar_data` (`data`/`nvs`, offset `0xf80000`, size
+  `0x80000` = 512 KiB, ending exactly at `0x1000000`) is a dedicated NVS
+  partition for future avatar blobs. Budget: one blob is at most 128 KiB per
+  NVS operation; 512 KiB leaves room for a working copy plus a temporary
+  copy during in-place replacement and for NVS page overhead. This is not
+  the Wi-Fi/panel NVS partition at `0x9000` (16 KiB), which keeps its own
+  data and error handling; the avatar partition will be opened by its label.
+  Planned error behavior, not implemented yet: on a failed or missing blob
+  the device shows the built-in avatar and keeps the other settings, without
+  erasing the partition automatically; power-loss recovery will be verified
+  on the bench in the next step.
+
+The image is experimental and meant for a clean USB bench stand:
+
+- Install it like the first voice installation: the full image
+  `build/merged-binary.bin` at `0x0`. An app-only update — a manual
+  `write-flash` at the app-slot address (for example `0x20000`, which is
+  `ota_0`) or an OTA write to the inactive slot — never touches the
+  partition table at `0x8000`, so switching layouts requires the full image.
+- Do not flash it over a working board: the assets geometry differs from the
+  standard layout, so the usual OTA asset compatibility does not apply.
+  Migration and rollback are: export the needed data, erase the flash, and
+  reflash the chosen full image.
+- Nothing reads `avatar_data` yet: no runtime classes, HTTP loading, image
+  format, or panel API. Accessing the avatar blob is the next step.
+
 ## First pairing screen
 
 On the first boot with no saved binding, after Wi-Fi connects the device

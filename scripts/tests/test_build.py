@@ -1,3 +1,4 @@
+import csv
 import importlib.util
 import json
 import os
@@ -34,7 +35,8 @@ class VersionTests(unittest.TestCase):
             self.assertEqual(
                 set(names),
                 {"sunton-esp32-8048s050c-diag", "sunton-esp32-8048s050c-speaker-test",
-                 "sunton-esp32-8048s050c-mic-test", "sunton-esp32-8048s050c-voice"},
+                 "sunton-esp32-8048s050c-mic-test", "sunton-esp32-8048s050c-voice",
+                 "sunton-esp32-8048s050c-voice-avatar-storage"},
             )
             self.assertEqual(len(names), len(set(names)))
             for variant in variants:
@@ -245,6 +247,101 @@ class VersionTests(unittest.TestCase):
                     ),
                     f"sdkconfig.defaults.{target} should inherit 16MB",
                 )
+
+
+class AvatarStorageLayoutTests(unittest.TestCase):
+    """The experimental avatar-storage variant swaps only the partition table.
+
+    It must keep the standard voice preset and the base 16 MiB table used by
+    the release variants.
+    """
+
+    BOARD_CONFIG = ROOT / "main/boards/sunton/esp32-8048s050c/config.json"
+    BASE_TABLE = ROOT / "partitions/v2/16m.csv"
+    AVATAR_TABLE = ROOT / "partitions/v2/16m_sunton_avatar.csv"
+    VOICE = "esp32-8048s050c-voice"
+    AVATAR = "esp32-8048s050c-voice-avatar-storage"
+
+    @staticmethod
+    def _table_rows(path):
+        rows = []
+        with path.open(encoding="utf-8", newline="") as stream:
+            for record in csv.reader(stream):
+                fields = [field.strip() for field in record][:5]
+                if fields and not fields[0].startswith("#"):
+                    rows.append(fields)
+        return rows
+
+    def test_avatar_storage_variant_swaps_only_the_partition_table(self):
+        base_rows = self._table_rows(self.BASE_TABLE)
+        avatar_rows = self._table_rows(self.AVATAR_TABLE)
+        self.assertEqual(len(base_rows), 6)
+        self.assertEqual(len(avatar_rows), 7)
+
+        # The shared prefix is identical up to and including the assets
+        # start; only the assets size and the new tail differ. Alignment,
+        # the auto ota_1 offset and overlaps are validated by gen_esp32part
+        # during the build.
+        self.assertEqual(avatar_rows[:5], base_rows[:5])
+        self.assertEqual(avatar_rows[5], base_rows[5][:4] + ["0x780000"])
+        self.assertEqual(
+            avatar_rows[6],
+            ["avatar_data", "data", "nvs", "0xf80000", "0x80000"],
+        )
+        self.assertEqual(
+            int(avatar_rows[6][3], 16) + int(avatar_rows[6][4], 16),
+            0x1000000,
+        )
+
+        # The variant chain selects the new table and keeps the voice preset.
+        config = json.loads(self.BOARD_CONFIG.read_text(encoding="utf-8"))
+        builds = {item["name"]: item for item in config["builds"]}
+        voice = builds[self.VOICE]
+        variant = builds[self.AVATAR]
+        self.assertEqual(variant.get("wake_word"), voice.get("wake_word"))
+        voice_options = voice.get("sdkconfig_append", [])
+        variant_options = variant.get("sdkconfig_append", [])
+        self.assertEqual(
+            [item for item in variant_options if item not in voice_options],
+            [
+                'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME='
+                '"partitions/v2/16m_sunton_avatar.csv"'
+            ],
+        )
+        self.assertEqual(
+            [item for item in voice_options if item not in variant_options],
+            [],
+        )
+        for name, item in builds.items():
+            if name == self.AVATAR:
+                continue
+            self.assertFalse(
+                any(
+                    option.startswith("CONFIG_PARTITION_TABLE_CUSTOM_FILENAME")
+                    for option in item.get("sdkconfig_append", [])
+                ),
+                f"{name} must keep the base partition table",
+            )
+
+        # The base defaults still select 16m.csv, and merging the variant
+        # fragment over them resolves to the new table.
+        base_defaults = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
+        self.assertIn(
+            'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions/v2/16m.csv"',
+            base_defaults,
+        )
+        base_lines = [
+            line
+            for line in base_defaults.splitlines()
+            if line.startswith("CONFIG_") and "=" in line
+        ]
+        effective = build._sdkconfig_assignments(
+            build._merge_sdkconfig_options(base_lines, variant_options)
+        )
+        self.assertEqual(
+            effective["CONFIG_PARTITION_TABLE_CUSTOM_FILENAME"],
+            '"partitions/v2/16m_sunton_avatar.csv"',
+        )
 
 
 class BoardSelectionTests(unittest.TestCase):
