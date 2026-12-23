@@ -1,0 +1,472 @@
+#include "panel_storage.h"
+
+#include "panel_validation.h"
+
+#include <esp_log.h>
+#include <esp_random.h>
+#include <cJSON.h>
+#include <nvs.h>
+
+#include <esp_err.h>
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+
+namespace panel {
+namespace {
+
+constexpr char kTag[] = "PanelStorage";
+constexpr char kNamespaceHa[] = "ha";
+constexpr char kNamespaceWeather[] = "weather";
+constexpr char kNamespaceRadio[] = "radio";
+constexpr const char* kWeatherSources[] = {"yandex", "open-meteo", "met-no"};
+constexpr size_t kMaxStations = 32;
+constexpr size_t kMaxStationName = 64;
+constexpr size_t kMaxStationUrl = 512;
+constexpr size_t kMaxStationsBlob = 3500;
+
+bool ReadString(nvs_handle_t handle, const char* key, std::string& out) {
+    size_t length = 0;
+    esp_err_t err = nvs_get_str(handle, key, nullptr, &length);
+    if (err == ESP_ERR_NVS_NOT_FOUND || err == ESP_ERR_NVS_TYPE_MISMATCH) {
+        out.clear();
+        return false;
+    }
+    if (err != ESP_OK || length == 0) {
+        return false;
+    }
+    std::string value(length, '\0');
+    err = nvs_get_str(handle, key, value.data(), &length);
+    if (err != ESP_OK) {
+        return false;
+    }
+    while (!value.empty() && value.back() == '\0') {
+        value.pop_back();
+    }
+    out = std::move(value);
+    return true;
+}
+
+bool ReadStringFrom(const char* ns, const char* key, std::string& out) {
+    nvs_handle_t handle = 0;
+    if (nvs_open(ns, NVS_READONLY, &handle) != ESP_OK) {
+        out.clear();
+        return false;
+    }
+    bool found = ReadString(handle, key, out);
+    nvs_close(handle);
+    return found;
+}
+
+bool SetString(nvs_handle_t handle, const char* key, const std::string& value, std::string* error) {
+    esp_err_t err = nvs_set_str(handle, key, value.c_str());
+    if (err != ESP_OK) {
+        ESP_LOGW(kTag, "nvs_set_str(%s) failed: %s", key, esp_err_to_name(err));
+        if (error != nullptr) {
+            *error = "не удалось сохранить настройки (NVS переполнена или недоступна)";
+        }
+        return false;
+    }
+    return true;
+}
+
+bool EraseKey(nvs_handle_t handle, const char* key) {
+    esp_err_t err = nvs_erase_key(handle, key);
+    return err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND;
+}
+
+bool Commit(nvs_handle_t handle, std::string* error) {
+    esp_err_t err = nvs_commit(handle);
+    if (err != ESP_OK) {
+        ESP_LOGW(kTag, "nvs_commit failed: %s", esp_err_to_name(err));
+        if (error != nullptr) {
+            *error = "не удалось сохранить настройки (ошибка NVS)";
+        }
+        return false;
+    }
+    return true;
+}
+
+bool IsKnownWeatherSource(const std::string& source) {
+    for (const char* known : kWeatherSources) {
+        if (source == known) {
+            return true;
+        }
+    }
+    return false;
+}
+
+cJSON* StationToJson(const RadioStation& station) {
+    cJSON* item = cJSON_CreateObject();
+    if (item == nullptr) {
+        return nullptr;
+    }
+    cJSON_AddStringToObject(item, "id", station.id.c_str());
+    cJSON_AddStringToObject(item, "name", station.name.c_str());
+    cJSON_AddStringToObject(item, "url", station.url.c_str());
+    cJSON_AddBoolToObject(item, "favorite", station.favorite);
+    return item;
+}
+
+bool ValidateStation(const RadioStation& station, std::string* error) {
+    if (!IsValidStationId(station.id)) {
+        if (error != nullptr) {
+            *error = "invalid station id";
+        }
+        return false;
+    }
+    if (!IsValidText(station.name, kMaxStationName, false, error)) {
+        if (error != nullptr) {
+            *error = "название станции: " + *error;
+        }
+        return false;
+    }
+    if (!IsValidHttpUrl(station.url, false, error, kMaxStationUrl)) {
+        if (error != nullptr) {
+            *error = "URL станции: " + *error;
+        }
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+PanelStorage& PanelStorage::GetInstance() {
+    static PanelStorage instance;
+    return instance;
+}
+
+HomeAssistantConfig PanelStorage::GetHomeAssistant() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNamespaceHa, NVS_READONLY, &handle) != ESP_OK) {
+        return {};
+    }
+    HomeAssistantConfig config;
+    ReadString(handle, "url", config.url);
+    std::string token;
+    ReadString(handle, "token", token);
+    config.has_token = !token.empty();
+    nvs_close(handle);
+    return config;
+}
+
+std::string PanelStorage::GetHomeAssistantToken() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::string token;
+    ReadStringFrom(kNamespaceHa, "token", token);
+    return token;
+}
+
+bool PanelStorage::SaveHomeAssistant(const std::optional<std::string>& url,
+                                     const std::optional<std::string>& token, std::string* error) {
+    if (url.has_value() && !url->empty()) {
+        if (!IsValidHttpUrl(*url, true, error, 256)) {
+            if (error != nullptr) {
+                *error = "URL Home Assistant: " + *error;
+            }
+            return false;
+        }
+    }
+    if (token.has_value() && !token->empty()) {
+        if (!IsValidSecret(*token, 512, error)) {
+            if (error != nullptr) {
+                *error = "токен Home Assistant: " + *error;
+            }
+            return false;
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    nvs_handle_t handle = 0;
+    esp_err_t err = nvs_open(kNamespaceHa, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        if (error != nullptr) {
+            *error = "не удалось открыть настройки Home Assistant";
+        }
+        return false;
+    }
+    bool ok = true;
+    if (url.has_value()) {
+        if (url->empty()) {
+            ok = EraseKey(handle, "url");
+        } else {
+            ok = SetString(handle, "url", *url, error);
+        }
+    }
+    if (ok && token.has_value()) {
+        if (token->empty()) {
+            ok = EraseKey(handle, "token");
+        } else {
+            ok = SetString(handle, "token", *token, error);
+        }
+    }
+    if (ok) {
+        ok = Commit(handle, error);
+    }
+    nvs_close(handle);
+    return ok;
+}
+
+WeatherConfig PanelStorage::GetWeather() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    WeatherConfig config;
+    config.source = "open-meteo";
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNamespaceWeather, NVS_READONLY, &handle) != ESP_OK) {
+        return config;
+    }
+    std::string value;
+    if (ReadString(handle, "source", value) && IsKnownWeatherSource(value)) {
+        config.source = value;
+    }
+    ReadString(handle, "city", config.city);
+    ReadString(handle, "status", config.status);
+    ReadString(handle, "key", value);
+    config.has_key = !value.empty();
+    int32_t updated_at = 0;
+    if (nvs_get_i32(handle, "updated", &updated_at) == ESP_OK && updated_at > 0) {
+        config.updated_at = updated_at;
+    }
+    nvs_close(handle);
+    return config;
+}
+
+bool PanelStorage::SaveWeather(const std::optional<std::string>& source,
+                               const std::optional<std::string>& city,
+                               const std::optional<std::string>& key, std::string* error) {
+    if (source.has_value() && !IsKnownWeatherSource(*source)) {
+        if (error != nullptr) {
+            *error = "неизвестный источник погоды";
+        }
+        return false;
+    }
+    std::string trimmed_city;
+    if (city.has_value()) {
+        size_t start = city->find_first_not_of(" \t\r\n");
+        if (start != std::string::npos) {
+            trimmed_city = city->substr(start);
+            if (!IsValidText(trimmed_city, 64, false, error)) {
+                if (error != nullptr) {
+                    *error = "город: " + *error;
+                }
+                return false;
+            }
+        }
+    }
+    if (key.has_value() && !key->empty()) {
+        if (!IsValidSecret(*key, 256, error)) {
+            if (error != nullptr) {
+                *error = "ключ погоды: " + *error;
+            }
+            return false;
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    nvs_handle_t handle = 0;
+    esp_err_t err = nvs_open(kNamespaceWeather, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        if (error != nullptr) {
+            *error = "не удалось открыть настройки погоды";
+        }
+        return false;
+    }
+    bool ok = true;
+    if (source.has_value()) {
+        ok = SetString(handle, "source", *source, error);
+    }
+    if (ok && city.has_value()) {
+        if (trimmed_city.empty()) {
+            ok = EraseKey(handle, "city");
+        } else {
+            ok = SetString(handle, "city", trimmed_city, error);
+        }
+    }
+    if (ok && key.has_value()) {
+        if (key->empty()) {
+            ok = EraseKey(handle, "key");
+        } else {
+            ok = SetString(handle, "key", *key, error);
+        }
+    }
+    if (ok) {
+        ok = Commit(handle, error);
+    }
+    nvs_close(handle);
+    return ok;
+}
+
+bool PanelStorage::SetWeatherStatus(const std::string& status, int64_t updated_at) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNamespaceWeather, NVS_READWRITE, &handle) != ESP_OK) {
+        return false;
+    }
+    bool ok = SetString(handle, "status", status, nullptr);
+    if (ok && updated_at > 0) {
+        ok = nvs_set_i32(handle, "updated", static_cast<int32_t>(updated_at)) == ESP_OK;
+    }
+    if (ok) {
+        ok = Commit(handle, nullptr);
+    }
+    nvs_close(handle);
+    return ok;
+}
+
+std::vector<RadioStation> PanelStorage::LoadStations() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<RadioStation> stations;
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNamespaceRadio, NVS_READONLY, &handle) != ESP_OK) {
+        return stations;
+    }
+    size_t size = 0;
+    if (nvs_get_blob(handle, "stations", nullptr, &size) != ESP_OK || size == 0 ||
+        size > kMaxStationsBlob) {
+        nvs_close(handle);
+        return stations;
+    }
+    std::string json(size, '\0');
+    if (nvs_get_blob(handle, "stations", json.data(), &size) != ESP_OK) {
+        nvs_close(handle);
+        return stations;
+    }
+    nvs_close(handle);
+
+    cJSON* root = cJSON_ParseWithLength(json.data(), json.size());
+    if (root == nullptr || !cJSON_IsArray(root)) {
+        ESP_LOGW(kTag, "Stored station list is corrupted; ignoring it");
+        if (root != nullptr) {
+            cJSON_Delete(root);
+        }
+        return stations;
+    }
+    cJSON* item = nullptr;
+    cJSON_ArrayForEach (item, root) {
+        if (stations.size() >= kMaxStations || !cJSON_IsObject(item)) {
+            continue;
+        }
+        cJSON* id = cJSON_GetObjectItemCaseSensitive(item, "id");
+        cJSON* name = cJSON_GetObjectItemCaseSensitive(item, "name");
+        cJSON* url = cJSON_GetObjectItemCaseSensitive(item, "url");
+        cJSON* favorite = cJSON_GetObjectItemCaseSensitive(item, "favorite");
+        if (!cJSON_IsString(id) || !cJSON_IsString(name) || !cJSON_IsString(url)) {
+            continue;
+        }
+        RadioStation station;
+        station.id = id->valuestring;
+        station.name = name->valuestring;
+        station.url = url->valuestring;
+        station.favorite = cJSON_IsTrue(favorite);
+        if (ValidateStation(station, nullptr)) {
+            stations.push_back(std::move(station));
+        }
+    }
+    cJSON_Delete(root);
+    return stations;
+}
+
+bool PanelStorage::SaveStations(const std::vector<RadioStation>& stations, std::string* error) {
+    if (stations.size() > kMaxStations) {
+        if (error != nullptr) {
+            *error = "слишком много станций (максимум 32)";
+        }
+        return false;
+    }
+    for (const auto& station : stations) {
+        if (!ValidateStation(station, error)) {
+            if (error != nullptr) {
+                *error = "некорректная станция: " + *error;
+            }
+            return false;
+        }
+    }
+    cJSON* root = cJSON_CreateArray();
+    if (root == nullptr) {
+        if (error != nullptr) {
+            *error = "недостаточно памяти";
+        }
+        return false;
+    }
+    for (const auto& station : stations) {
+        cJSON* item = StationToJson(station);
+        if (item == nullptr) {
+            cJSON_Delete(root);
+            if (error != nullptr) {
+                *error = "недостаточно памяти";
+            }
+            return false;
+        }
+        cJSON_AddItemToArray(root, item);
+    }
+    char* encoded = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (encoded == nullptr) {
+        if (error != nullptr) {
+            *error = "недостаточно памяти";
+        }
+        return false;
+    }
+    size_t length = std::strlen(encoded);
+    bool too_large = length > kMaxStationsBlob;
+    std::string json(encoded, length);
+    cJSON_free(encoded);
+    if (too_large) {
+        if (error != nullptr) {
+            *error = "список станций не помещается в NVS";
+        }
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    nvs_handle_t handle = 0;
+    esp_err_t err = nvs_open(kNamespaceRadio, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        if (error != nullptr) {
+            *error = "не удалось открыть хранилище станций";
+        }
+        return false;
+    }
+    err = nvs_set_blob(handle, "stations", json.data(), json.size());
+    bool ok = err == ESP_OK;
+    if (!ok) {
+        ESP_LOGW(kTag, "nvs_set_blob(stations) failed: %s", esp_err_to_name(err));
+        if (error != nullptr) {
+            *error = "не удалось сохранить станции (NVS переполнена или недоступна)";
+        }
+    }
+    if (ok) {
+        ok = Commit(handle, error);
+    }
+    nvs_close(handle);
+    return ok;
+}
+
+std::string PanelStorage::GenerateStationId(const std::vector<RadioStation>& existing) const {
+    for (int attempt = 0; attempt < 32; attempt++) {
+        uint32_t random = esp_random();
+        char id[9];
+        snprintf(id, sizeof(id), "%08x", static_cast<unsigned>(random));
+        auto conflict = std::find_if(existing.begin(), existing.end(),
+                                     [&id](const RadioStation& s) { return s.id == id; });
+        if (conflict == existing.end()) {
+            return id;
+        }
+    }
+    // Extremely unlikely fallback: deterministic eight-digit hex identifier.
+    for (size_t candidate = existing.size() + 1; candidate <= existing.size() + 33; candidate++) {
+        char id[9];
+        snprintf(id, sizeof(id), "%08zx", candidate);
+        auto conflict = std::find_if(existing.begin(), existing.end(),
+                                     [&id](const RadioStation& s) { return s.id == id; });
+        if (conflict == existing.end()) {
+            return id;
+        }
+    }
+    return "00000000";
+}
+
+}  // namespace panel

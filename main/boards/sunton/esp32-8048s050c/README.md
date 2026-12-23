@@ -113,6 +113,16 @@ the phone), OTA check as `2.6.0`, activation code shown/spoken, and after
 binding the device hears speech, answers through the NS4168 speaker, and shows
 listening/speaking status and chat text on screen.
 
+When the station interface connects, the voice profile also starts the local
+HTTP panel at `http://<board-ip>/` (DHCP hostname `Xiaozhi-XXXX`; the URL is
+printed to UART0 as `Local panel: http://.../`). It provides device status,
+volume/brightness/theme, reboot, Home Assistant URL/token check, a radio station
+catalog and weather settings in NVS. The server stops when Wi-Fi disconnects or
+the configuration AP starts, so port 80 is free for the setup portal. See
+[doc/panel.md](../../../../doc/panel.md) for endpoints and current limits; it
+has not yet been verified on the physical board and has no pairing-code login
+until the stage 5 screen UI.
+
 ## Bench check
 
 - Before installing, disconnect external peripherals, remove the microSD card,

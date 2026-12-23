@@ -145,6 +145,14 @@ class StartupAssetsTests(unittest.TestCase):
                 void AddUserOnlyTools() {}
                 void LogToolInventory() {}
             };
+            namespace panel {
+                class PanelServer {
+                public:
+                    static PanelServer& GetInstance() { static PanelServer server; return server; }
+                    void Start() {}
+                    void Stop() {}
+                };
+            }
             class Assets {
             public:
                 static Assets& GetInstance() { static Assets assets; return assets; }
