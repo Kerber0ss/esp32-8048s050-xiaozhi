@@ -38,6 +38,9 @@ public:
     bool IsAfeWakeWord() const override { return HasWakeWord(); }
     std::vector<std::string> GetWakeWords() const override;
     size_t GetFeedSize() const override;
+    std::string GetWakeWordModel() const override { return active_wake_word_model_; }
+    int GetWakeWordThreshold() const override { return active_wake_word_threshold_; }
+    std::string GetWakeWordError() const override { return wake_word_error_; }
 
     void OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback) override;
     void OnOutput(std::function<void(std::vector<int16_t>&& data)> callback) override;
@@ -85,6 +88,9 @@ private:
     std::unique_ptr<CustomWakeWord> custom_wake_word_;
     std::vector<std::string> wake_words_;
     std::string last_detected_wake_word_;
+    std::string active_wake_word_model_;
+    std::string wake_word_error_;
+    int active_wake_word_threshold_ = 0;
     std::vector<int16_t> input_buffer_;
     std::vector<int16_t> output_buffer_;
     std::mutex input_buffer_mutex_;

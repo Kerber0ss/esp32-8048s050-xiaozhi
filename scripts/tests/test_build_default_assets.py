@@ -225,6 +225,40 @@ class ConfiguredAssetsTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         BUILD.read_assets_entries(base)
 
+    def test_cli_packages_multiple_wakenet_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.base_pack(root)
+            models = ("wn9_hiesp", "wn9_jarvis_tts")
+            sdkconfig = root / "sdkconfig"
+            sdkconfig.write_text(
+                'CONFIG_IDF_TARGET="esp32s3"\n'
+                "CONFIG_WAKE_WORD_DISABLED=n\n"
+                "CONFIG_USE_AFE_WAKE_WORD=y\n"
+                + "".join(f"CONFIG_SR_WN_{model.upper()}=y\n" for model in models),
+                encoding="utf-8",
+            )
+            for model in models:
+                model_dir = root / "models/wakenet_model" / model
+                model_dir.mkdir(parents=True)
+                (model_dir / "_MODEL_INFO_").write_bytes(b"model info")
+                (model_dir / "weights").write_bytes(("weights " + model).encode())
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/build_default_assets.py"),
+                 "--sdkconfig", str(sdkconfig), "--base_assets", str(root / "base.bin"),
+                 "--output", str(root / "configured.bin"),
+                 "--esp_sr_model_path", str(root / "models")],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            files = BUILD.read_assets_entries(root / "configured.bin")
+            index = json.loads(files["index.json"][0])
+            models_bin = files[index["srmodels"]][0]
+            self.assertEqual(struct.unpack_from("<I", models_bin)[0], 2)
+            for model in models:
+                self.assertIn(model.encode(), models_bin)
+                self.assertIn(("weights " + model).encode(), models_bin)
+
     def test_cli_rejects_enabled_wake_word_without_a_selected_model(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

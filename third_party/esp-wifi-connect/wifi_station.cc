@@ -145,10 +145,18 @@ void WifiStation::Start() {
                                                         &instance_got_ip_));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
-
-    if (max_tx_power_ != 0) {
-        ESP_ERROR_CHECK(esp_wifi_set_max_tx_power(max_tx_power_));
+    // Keep the radio out of modem sleep: MAX_MODEM caused beacon timeouts and
+    // MQTT drops on the bench. Also force the maximum allowed 20 dBm TX power
+    // instead of trusting an old value stored by the provisioning portal.
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+    int8_t current_tx_power = 0;
+    if (esp_wifi_get_max_tx_power(&current_tx_power) == ESP_OK) {
+        ESP_LOGI(TAG, "WiFi max TX power: NVS=%d driver=%d", max_tx_power_, current_tx_power);
     }
+    if (max_tx_power_ != 0 && max_tx_power_ < 80) {
+        ESP_LOGW(TAG, "Ignoring saved WiFi max TX power %d, using 80 (20 dBm)", max_tx_power_);
+    }
+    ESP_ERROR_CHECK(esp_wifi_set_max_tx_power(80));
 
     // Setup the timer to scan WiFi.
     // skip_unhandled_events = false so the timer can wake the CPU from light

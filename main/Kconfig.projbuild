@@ -4,7 +4,16 @@ config OTA_URL
     string "Default OTA URL"
     default "https://api.tenclass.net/xiaozhi/ota/"
     help
-        The application will access this URL to check for new firmwares and server address.
+        The application will access this URL to obtain the server address and
+        activation state when no cached server configuration is stored.
+
+config DISABLE_AUTO_FIRMWARE_UPDATE
+    bool "Disable automatic firmware updates from the OTA server"
+    default y
+    help
+        Ignore firmware update offers returned by the OTA endpoint. The fork
+        keeps its own board drivers, partition assets and local panel, so stock
+        upstream firmware must not replace it automatically.
 
 choice
     prompt "Flash Assets"
@@ -209,6 +218,14 @@ choice WAKE_WORD_TYPE
             Requires ESP32-S3, ESP32-P4, or ESP32-S31 and PSRAM
 
 endchoice
+
+config WAKE_WORD_DEFAULT_MODEL
+    string "Default Wake Word Model"
+    default "wn9_hiesp"
+    depends on USE_AFE_WAKE_WORD || USE_ESP_WAKE_WORD
+    help
+        WakeNet model used when no model was selected in the local panel.
+        scripts/build.py sets it to the first model passed via --wake-word.
 
 config CUSTOM_WAKE_WORD
     string "Custom Wake Word"

@@ -76,12 +76,24 @@ L/R is grounded. P2 pin 1 is GT911 SDA and stays unconnected.
 ## Voice profile
 
 The full XiaoZhi application uses the same display, touch, backlight and audio
-hardware. Build the separate variant with the wake word disabled for the first
-on-screen conversation test:
+hardware. Build the separate voice variant:
 
 ```sh
-python scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice --language ru-RU --wake-word disabled
+python scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice --language ru-RU
 ```
+
+The voice variant packages 8 WakeNet models into the assets partition
+(`wn9_hiesp` by default, plus `wn9_nihaoxiaozhi_tts`, `wn9_alexa`,
+`wn9_jarvis_tts`, `wn9_computer_tts`, `wn9_heywillow_tts`, `wn9_sophia_tts`,
+`wn9_mycroft_tts`). The local panel chooses the enabled model, on/off state and
+threshold; the selection is stored in NVS and takes effect after a reboot.
+`--wake-word MODEL[,MODEL...]` changes the set packed into assets, and
+`--wake-word disabled` builds the old manual-only image. On the V1.3 bench,
+`wn9_hiesp`/`wn9_jarvis_tts` loaded with AFE, thresholds applied, the selected
+model and on/off state persisted across reboot, and the panel microphone test
+detected “Hi ESP” as `Hi,ESP`. A real “Hi ESP” wake-up then played the server
+greeting and the following Russian question “Сколько сейчас времени?” was
+transcribed and answered.
 
 The first installation must flash `build/merged-binary.bin` at `0x0` because the
 voice profile needs the generated assets partition. The app starts the
@@ -94,6 +106,9 @@ measured on the bench. The microphone is converted from 24-bit to signed
 16-bit with a 76 Hz high-pass filter. A transparent full-screen overlay
 toggles the conversation on touch (`ToggleChatState`). The first boot enters
 the Wi-Fi configuration AP (`Xiaozhi-XXXX`) at `http://192.168.4.1`.
+Wake word starts in idle and the startup hint shows the selected phrase (for
+example “Скажите «Jarvis», чтобы разбудить меня.”); tapping the screen still
+toggles a conversation at any time.
 
 The configuration portal uses the local override in
 `third_party/esp-wifi-connect` (`override_path` in `main/idf_component.yml`): it
@@ -113,15 +128,34 @@ the phone), OTA check as `2.6.0`, activation code shown/spoken, and after
 binding the device hears speech, answers through the NS4168 speaker, and shows
 listening/speaking status and chat text on screen.
 
+Startup and network tuning on this USB-powered board:
+
+- Once MQTT/WebSocket settings are cached in NVS, the OTA version check is
+  skipped (`Cached server config found; skipping firmware version check`), so
+  the UI reaches idle in about 5–6 seconds after Wi-Fi connects.
+- Automatic installation of server-offered firmware is disabled with
+  `CONFIG_DISABLE_AUTO_FIRMWARE_UPDATE=y` so upstream stock images cannot
+  replace the Sunton drivers/panel; manual firmware upgrade remains available.
+- MQTT connects in a background task after the idle UI appears and retries
+  every 10 s without popping a startup alert; connection errors are only shown
+  when a conversation is explicitly requested while offline.
+- Wi-Fi station keeps `WIFI_PS_NONE` regardless of application power-save
+  requests. `WIFI_PS_MAX_MODEM` caused beacon timeouts (reason 200) and MQTT
+  failures; with performance mode DHCP completes in about 1.5 s after
+  association instead of up to 18 s.
+- TX power is forced to 80 (20 dBm, the maximum). On the bench the driver
+  already reported `driver=80` (`NVS=0`), so no saved low limit was present;
+  RSSI was −68…−75 dBm on the board's 2.4 GHz channel.
+
 When the station interface connects, the voice profile also starts the local
 HTTP panel at `http://<board-ip>/` (DHCP hostname `Xiaozhi-XXXX`; the URL is
 printed to UART0 as `Local panel: http://.../`). It provides device status,
 volume/brightness/theme, reboot, Home Assistant URL/token check, a radio station
 catalog and weather settings in NVS. The server stops when Wi-Fi disconnects or
 the configuration AP starts, so port 80 is free for the setup portal. See
-[doc/panel.md](../../../../doc/panel.md) for endpoints and current limits; it
-has not yet been verified on the physical board and has no pairing-code login
-until the stage 5 screen UI.
+[doc/panel.md](../../../../doc/panel.md) for endpoints and current limits. The
+panel and its wake-word API were verified on the physical board; it still has
+no pairing-code login until the stage 5 screen UI.
 
 ## Bench check
 

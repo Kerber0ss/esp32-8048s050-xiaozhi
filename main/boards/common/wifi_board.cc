@@ -280,20 +280,11 @@ std::string WifiBoard::GetBoardJson() {
 }
 
 void WifiBoard::SetPowerSaveLevel(PowerSaveLevel level) {
-    WifiPowerSaveLevel wifi_level;
-    switch (level) {
-        case PowerSaveLevel::LOW_POWER:
-            wifi_level = WifiPowerSaveLevel::LOW_POWER;
-            break;
-        case PowerSaveLevel::BALANCED:
-            wifi_level = WifiPowerSaveLevel::BALANCED;
-            break;
-        case PowerSaveLevel::PERFORMANCE:
-        default:
-            wifi_level = WifiPowerSaveLevel::PERFORMANCE;
-            break;
-    }
-    WifiManager::GetInstance().SetPowerSaveLevel(wifi_level);
+    // This board is USB-powered and has a weak/unstable 2.4 GHz link on the
+    // bench. WIFI_PS_MAX_MODEM produced beacon timeouts and MQTT failures, so
+    // keep the radio awake regardless of the requested application power level.
+    (void)level;
+    WifiManager::GetInstance().SetPowerSaveLevel(WifiPowerSaveLevel::PERFORMANCE);
 }
 
 std::string WifiBoard::GetDeviceStatusJson() {

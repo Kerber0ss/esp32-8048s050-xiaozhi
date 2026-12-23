@@ -11,6 +11,7 @@
 #include "settings.h"
 #include "system_info.h"
 #include "text_glyph_payload.h"
+#include "wake_word_config.h"
 #include "websocket_protocol.h"
 
 #include <driver/gpio.h>
@@ -406,6 +407,15 @@ void Application::HandleActivationDoneEvent() {
     }
 }
 
+static bool HasCachedProtocolConfig() {
+    Settings mqtt("mqtt", false);
+    if (!mqtt.GetString("endpoint").empty()) {
+        return true;
+    }
+    Settings websocket("websocket", false);
+    return !websocket.GetString("url").empty();
+}
+
 void Application::ActivationTask() {
     // Create OTA object for activation process
     ota_ = std::make_unique<Ota>();
@@ -413,14 +423,28 @@ void Application::ActivationTask() {
     // Check for new assets version
     CheckAssetsVersion();
 
-    // Check for new firmware version
-    CheckNewVersion();
+    if (HasCachedProtocolConfig()) {
+        // The OTA endpoint is only needed to obtain server configuration and
+        // activation; skip its slow, unreliable version check on normal boots.
+        ESP_LOGI(TAG, "Cached server config found; skipping firmware version check");
+        ota_->MarkCurrentVersionValid();
+    } else {
+        // Check for new firmware version and fetch server configuration
+        CheckNewVersion();
+    }
 
     // Initialize the protocol
     InitializeProtocol();
 
-    // Signal completion to main loop
+    // Signal completion to main loop before the server connection attempt so
+    // the UI can enter idle immediately instead of blocking on network retries.
     xEventGroupSetBits(event_group_, MAIN_EVENT_ACTIVATION_DONE);
+
+    // The initial MQTT connect can block for several seconds on a poor Wi-Fi
+    // link. It runs in this background task and retries without alerting.
+    if (protocol_) {
+        protocol_->Start();
+    }
 }
 
 void Application::CheckAssetsVersion() {
@@ -542,10 +566,15 @@ void Application::CheckNewVersion() {
         retry_delay = 10;  // Reset retry delay
 
         if (ota_->HasNewVersion()) {
+#if CONFIG_DISABLE_AUTO_FIRMWARE_UPDATE
+            ESP_LOGW(TAG, "Ignoring firmware update %s (%s): automatic updates are disabled",
+                     ota_->GetFirmwareVersion().c_str(), ota_->GetFirmwareUrl().c_str());
+#else
             if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
                 return;  // This line will never be reached after reboot
             }
             // If upgrade failed, continue to normal operation
+#endif
         }
 
         // No new version, mark the current version as valid
@@ -591,8 +620,18 @@ void Application::InitializeProtocol() {
     } else if (ota_->HasWebsocketConfig()) {
         protocol_ = std::make_unique<WebsocketProtocol>();
     } else {
-        ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
-        protocol_ = std::make_unique<MqttProtocol>();
+        // Normal boots skip the OTA check when cached server settings exist;
+        // choose the protocol from those cached settings instead of the OTA flags.
+        Settings mqtt("mqtt", false);
+        Settings websocket("websocket", false);
+        if (!mqtt.GetString("endpoint").empty()) {
+            protocol_ = std::make_unique<MqttProtocol>();
+        } else if (!websocket.GetString("url").empty()) {
+            protocol_ = std::make_unique<WebsocketProtocol>();
+        } else {
+            ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
+            protocol_ = std::make_unique<MqttProtocol>();
+        }
     }
 
     protocol_->OnConnected([this]() { DismissAlert(); });
@@ -771,8 +810,6 @@ void Application::InitializeProtocol() {
             ESP_LOGW(TAG, "Unknown message type: %s", type->valuestring);
         }
     });
-
-    protocol_->Start();
 }
 
 void Application::ShowActivationCode(const std::string& code, const std::string& message) {
@@ -953,6 +990,11 @@ void Application::HandleWakeWordDetectedEvent() {
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
 
+    if (ConsumeWakeWordTestDetection(wake_word)) {
+        audio_service_.EnableWakeWordDetection(true);
+        return;
+    }
+
     if (state == kDeviceStateIdle) {
         BeginWakeWordInvoke(wake_word);
     } else if (state == kDeviceStateNotifying) {
@@ -1048,6 +1090,9 @@ void Application::HandleStateChangedEvent() {
     // Any state change invalidates a pending deferred listening start;
     // the Listening case below re-arms it when needed.
     pending_listening_start_ = false;
+    if (new_state != kDeviceStateIdle) {
+        CancelWakeWordTest();
+    }
 
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
@@ -1380,6 +1425,70 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
         Reboot();
         return true;
     }
+}
+
+bool Application::StartWakeWordTest(int duration_ms, std::string* error) {
+    auto fail = [&](const char* message) {
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    if (!wake_word::BuildSupportsWakeWord()) {
+        return fail("wake word не поддерживается этой сборкой");
+    }
+    if (GetDeviceState() != kDeviceStateIdle) {
+        return fail("тест доступен только в режиме ожидания");
+    }
+    if (!audio_service_.IsWakeWordRunning()) {
+        return fail("wake word не запущен; проверьте настройки и перезагрузите плату");
+    }
+    duration_ms = std::clamp(duration_ms, 1000, 30000);
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    std::lock_guard<std::mutex> lock(wake_word_test_mutex_);
+    wake_word_test_ = WakeWordTestInfo{};
+    wake_word_test_.active = true;
+    wake_word_test_.expires_at_ms = now_ms + duration_ms;
+    return true;
+}
+
+void Application::CancelWakeWordTest() {
+    std::lock_guard<std::mutex> lock(wake_word_test_mutex_);
+    if (wake_word_test_.active) {
+        wake_word_test_.active = false;
+    }
+}
+
+WakeWordTestInfo Application::GetWakeWordTestState() {
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    std::lock_guard<std::mutex> lock(wake_word_test_mutex_);
+    if (wake_word_test_.active && now_ms >= wake_word_test_.expires_at_ms) {
+        wake_word_test_.active = false;
+        wake_word_test_.timed_out = true;
+    }
+    return wake_word_test_;
+}
+
+bool Application::ConsumeWakeWordTestDetection(const std::string& wake_word) {
+    if (GetDeviceState() != kDeviceStateIdle) {
+        return false;
+    }
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    std::lock_guard<std::mutex> lock(wake_word_test_mutex_);
+    if (!wake_word_test_.active) {
+        return false;
+    }
+    if (now_ms >= wake_word_test_.expires_at_ms) {
+        wake_word_test_.active = false;
+        wake_word_test_.timed_out = true;
+        return false;
+    }
+    wake_word_test_.active = false;
+    wake_word_test_.detected = true;
+    wake_word_test_.detected_at_ms = now_ms;
+    wake_word_test_.phrase = wake_word;
+    ESP_LOGI(TAG, "Wake word test detected: %s", wake_word.c_str());
+    return true;
 }
 
 void Application::WakeWordInvoke(const std::string& wake_word) {

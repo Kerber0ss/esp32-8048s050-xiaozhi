@@ -76,6 +76,26 @@ button.btn:disabled{opacity:.5;cursor:default}
     <p class="hint">Изменения применяются сразу и сохраняются в NVS. Тема применяется к экрану устройства.</p>
   </div>
   <div class="card">
+    <h2>Wake word</h2>
+    <p class="hint" id="ww-info">Загрузка…</p>
+    <div id="ww-controls">
+      <div class="row" style="margin-bottom:10px">
+        <label style="flex-direction:row;align-items:center"><input id="ww-enabled" type="checkbox"> Включить распознавание</label>
+      </div>
+      <div class="grid">
+        <label>Модель / фраза<select id="ww-model"></select></label>
+        <label>Порог чувствительности <span id="ww-threshold-val">–</span><input id="ww-threshold" type="range" min="0.4" max="0.9999" step="0.0001"></label>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button id="ww-save" class="btn">Сохранить</button>
+        <button id="ww-test" class="btn secondary">Тест с микрофона (10 с)</button>
+      </div>
+      <p class="hint" id="ww-status"></p>
+      <p class="hint" id="ww-test-status"></p>
+      <p class="hint">Смена модели, порога или включения применяется после перезагрузки платы; выбор хранится в NVS. Тест работает в режиме ожидания и не запускает разговор.</p>
+    </div>
+  </div>
+  <div class="card">
     <h2>Состояние</h2>
     <div class="grid">
       <div>
@@ -103,7 +123,7 @@ button.btn:disabled{opacity:.5;cursor:default}
       <button id="reboot" class="btn danger">Перезагрузить</button>
     </div>
   </div>
-  <p class="hint">Wake word и аватар появятся в следующих этапах; управление агентом/голосом — в консоли xiaozhi.me.</p>
+  <p class="hint">Аватар и остальные элементы интерфейса появятся в следующих этапах; управление агентом/голосом — в консоли xiaozhi.me.</p>
 </section>
 
 <section id="tab-ha" class="tab">
@@ -289,6 +309,167 @@ $('reboot').addEventListener('click', async () => {
     // The board may restart before the HTTP response reaches the browser.
     if (e instanceof TypeError) showToast('Перезагрузка…');
     else showToast(e.message, true);
+  }
+});
+
+let wakeWordModels = [];
+let wakeWordTestTimer = null;
+
+function wakeWordModelInfo(model) {
+  return wakeWordModels.find(item => item.model === model) || null;
+}
+
+function updateWakeWordThresholdLabel() {
+  const value = Number($('ww-threshold').value);
+  $('ww-threshold-val').textContent = Number.isFinite(value) ? value.toFixed(2) : '–';
+}
+
+function renderWakeWord(w) {
+  wakeWordModels = Array.isArray(w.available) ? w.available : [];
+  const supported = !!w.supported;
+  $('ww-controls').style.display = supported ? '' : 'none';
+  $('ww-info').textContent = supported
+    ? 'Модели берутся из assets текущей прошивки; можно выбрать любую из списка.'
+    : 'Wake word не включён в эту сборку прошивки.';
+  if (!supported) return;
+
+  $('ww-enabled').checked = !!w.enabled;
+  const select = $('ww-model');
+  select.textContent = '';
+  if (!wakeWordModels.length) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'нет доступных моделей';
+    select.appendChild(option);
+  }
+  let selectedPresent = false;
+  for (const item of wakeWordModels) {
+    const option = document.createElement('option');
+    option.value = item.model;
+    option.textContent = (item.phrase || item.model) + ' — ' + item.model;
+    if (item.model === w.model) selectedPresent = true;
+    select.appendChild(option);
+  }
+  if (w.model && !selectedPresent) {
+    const option = document.createElement('option');
+    option.value = w.model;
+    option.textContent = '(недоступна) ' + w.model;
+    select.insertBefore(option, select.firstChild);
+  }
+  if (document.activeElement !== select) select.value = w.model || '';
+
+  const slider = $('ww-threshold');
+  if (document.activeElement !== slider) {
+    const info = wakeWordModelInfo(w.model);
+    const fallback = info && Number.isFinite(info.default_threshold) ? info.default_threshold : 0.63;
+    slider.value = (w.threshold !== null && w.threshold !== undefined) ? w.threshold : fallback;
+  }
+  updateWakeWordThresholdLabel();
+
+  let statusText = '';
+  if (w.status === 'ready') {
+    const hasThreshold = w.active_threshold !== null && w.active_threshold !== undefined;
+    statusText = 'Работает: модель ' + (w.active_model || '–') +
+      ', порог ' + (hasThreshold ? Number(w.active_threshold).toFixed(2) : 'по умолчанию') + '.';
+    const info = wakeWordModelInfo(w.active_model);
+    if (info && info.phrase) statusText += ' Фраза: «' + info.phrase + '».';
+  } else if (w.status === 'pending') {
+    statusText = 'Движок аудио ещё не инициализирован.';
+  } else if (w.status === 'disabled') {
+    statusText = 'Распознавание выключено; разговор запускается касанием экрана.';
+  } else if (w.status === 'error') {
+    statusText = 'Ошибка: ' + (w.error || 'wake word не загружен') +
+      '. Разговор по-прежнему запускается касанием.';
+  }
+  if (w.restart_required) {
+    statusText += (statusText ? ' ' : '') + 'Сохранённые изменения вступят в силу после перезагрузки платы.';
+  }
+  $('ww-status').textContent = statusText;
+
+  const test = w.test || {};
+  let testText = '';
+  if (test.active) {
+    const info = wakeWordModelInfo(w.active_model);
+    const phrase = info && info.phrase ? ' «' + info.phrase + '»' : '';
+    const seconds = Math.max(1, Math.ceil((test.expires_in_ms || 0) / 1000));
+    testText = 'Слушаю… произнесите фразу' + phrase + ', осталось ' + seconds + ' с.';
+  } else if (test.detected) {
+    testText = 'Обнаружено: «' + (test.phrase || '') + '».';
+  } else if (test.timed_out) {
+    testText = 'Фраза не обнаружена за 10 с.';
+  }
+  $('ww-test-status').textContent = testText;
+  $('ww-test').disabled = !!test.active;
+}
+
+function scheduleWakeWordTestPolling(testActive) {
+  if (wakeWordTestTimer) {
+    clearInterval(wakeWordTestTimer);
+    wakeWordTestTimer = null;
+  }
+  if (!testActive) return;
+  wakeWordTestTimer = setInterval(async () => {
+    const w = await loadWakeWord();
+    if (!w || !w.test || !w.test.active) {
+      if (wakeWordTestTimer) {
+        clearInterval(wakeWordTestTimer);
+        wakeWordTestTimer = null;
+      }
+    }
+  }, 1000);
+}
+
+async function loadWakeWord() {
+  try {
+    const w = await api('GET', '/api/v1/wake-word');
+    renderWakeWord(w);
+    if (w.test && w.test.active && !wakeWordTestTimer) scheduleWakeWordTestPolling(true);
+    return w;
+  } catch (e) {
+    $('ww-info').textContent = 'Ошибка загрузки wake word: ' + e.message;
+    return null;
+  }
+}
+
+$('ww-model').addEventListener('change', () => {
+  const info = wakeWordModelInfo($('ww-model').value);
+  if (info && Number.isFinite(info.default_threshold)) {
+    $('ww-threshold').value = info.default_threshold;
+  }
+  updateWakeWordThresholdLabel();
+});
+$('ww-threshold').addEventListener('input', updateWakeWordThresholdLabel);
+$('ww-save').addEventListener('click', async () => {
+  const btn = $('ww-save');
+  btn.disabled = true;
+  try {
+    const model = $('ww-model').value;
+    if (!model) throw new Error('модель wake word недоступна');
+    const w = await api('PUT', '/api/v1/wake-word', {
+      enabled: $('ww-enabled').checked,
+      model,
+      threshold: Number($('ww-threshold').value)
+    });
+    renderWakeWord(w);
+    showToast(w.restart_required ? 'Сохранено; перезагрузите плату для применения' : 'Сохранено');
+  } catch (e) {
+    showToast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+$('ww-test').addEventListener('click', async () => {
+  const btn = $('ww-test');
+  btn.disabled = true;
+  try {
+    const w = await api('POST', '/api/v1/wake-word/test');
+    renderWakeWord(w);
+    scheduleWakeWordTestPolling(!!(w.test && w.test.active));
+  } catch (e) {
+    showToast(e.message, true);
+    loadWakeWord();
+  } finally {
+    if (wakeWordTestTimer === null) btn.disabled = false;
   }
 });
 
@@ -525,7 +706,7 @@ document.querySelectorAll('nav button').forEach((button) => {
     activeTab = button.dataset.tab;
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b === button));
     document.querySelectorAll('.tab').forEach(tab => tab.classList.toggle('active', tab.id === 'tab-' + activeTab));
-    if (activeTab === 'device') loadStatus();
+    if (activeTab === 'device') { loadStatus(); loadWakeWord(); }
     if (activeTab === 'ha') loadHa();
     if (activeTab === 'radio') loadStations();
     if (activeTab === 'weather') loadWeather();
@@ -533,6 +714,7 @@ document.querySelectorAll('nav button').forEach((button) => {
 });
 
 loadStatus();
+loadWakeWord();
 loadHa();
 loadStations();
 loadWeather();

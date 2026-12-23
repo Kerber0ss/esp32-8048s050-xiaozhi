@@ -654,6 +654,10 @@ std::vector<std::string> AudioService::GetWakeWords() const {
     return audio_engine_initialized_ ? audio_engine_->GetWakeWords() : std::vector<std::string>{};
 }
 
+std::vector<wake_word::ModelInfo> AudioService::GetAvailableWakeWordModels() const {
+    return wake_word::ListModels(models_list_);
+}
+
 std::unique_ptr<AudioStreamPacket> AudioService::PopWakeWordPacket() {
     auto packet = std::make_unique<AudioStreamPacket>();
     if (audio_engine_ && audio_engine_->GetWakeWordOpus(packet->payload)) {
