@@ -26,6 +26,21 @@
 
 #define TAG "Application"
 
+namespace {
+// Console where the user enters the device code (docs.xiaozhi.me).
+constexpr char kPairingConsoleUrl[] = "xiaozhi.me/console";
+
+// The big-code screen needs a plain 1-8 digit code; anything else falls back
+// to the regular alert. Leading zeros are kept as the server sent them.
+bool IsPairingScreenCode(const std::string& code) {
+    if (code.empty() || code.size() > 8) {
+        return false;
+    }
+    return std::all_of(code.begin(), code.end(),
+                       [](unsigned char c) { return c >= '0' && c <= '9'; });
+}
+}  // namespace
+
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
@@ -220,6 +235,7 @@ void Application::Run() {
             if (GetDeviceState() == kDeviceStateNotifying) {
                 StopNotification();
             }
+            Board::GetInstance().GetDisplay()->HidePairingScreen();
             SetDeviceState(kDeviceStateIdle);
             Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "cancel",
                   Lang::Sounds::OGG_EXCLAMATION);
@@ -378,6 +394,8 @@ void Application::HandleNetworkDisconnectedEvent() {
 
 void Application::HandleActivationDoneEvent() {
     ESP_LOGI(TAG, "Activation done");
+
+    Board::GetInstance().GetDisplay()->HidePairingScreen();
 
     SystemInfo::PrintHeapStats();
     SetDeviceState(kDeviceStateIdle);
@@ -552,6 +570,7 @@ void Application::CheckNewVersion() {
                 alert_message_length >= static_cast<int>(sizeof(buffer))) {
                 snprintf(buffer, sizeof(buffer), "%s", err.Message());
             }
+            display->HidePairingScreen();
             Alert(Lang::Strings::ERROR, buffer, "cloud_off", Lang::Sounds::OGG_EXCLAMATION);
 
             ESP_LOGW(TAG, "Check new version failed, retry in %d seconds (%d/%d)", retry_delay,
@@ -584,6 +603,7 @@ void Application::CheckNewVersion() {
         ota_->MarkCurrentVersionValid();
         if (!ota_->HasActivationCode() && !ota_->HasActivationChallenge()) {
             // Exit the loop if done checking new version
+            display->HidePairingScreen();
             break;
         }
 
@@ -591,6 +611,9 @@ void Application::CheckNewVersion() {
         // Activation code is shown to the user and waiting for the user to input
         if (ota_->HasActivationCode()) {
             ShowActivationCode(ota_->GetActivationCode(), ota_->GetActivationMessage());
+        } else {
+            // Challenge-only activation has no code to show; close a stale screen.
+            display->HidePairingScreen();
         }
 
         // This will block the loop until the activation is done or timeout
@@ -598,6 +621,9 @@ void Application::CheckNewVersion() {
             ESP_LOGI(TAG, "Activating... %d/%d", i + 1, 10);
             esp_err_t err = ota_->Activate();
             if (err == ESP_OK) {
+                // The code is consumed; close the screen now instead of keeping
+                // it up until the activation-done event.
+                display->HidePairingScreen();
                 break;
             } else if (err == ESP_ERR_TIMEOUT) {
                 vTaskDelay(pdMS_TO_TICKS(3000));
@@ -827,8 +853,17 @@ void Application::ShowActivationCode(const std::string& code, const std::string&
          digit_sound{'6', Lang::Sounds::OGG_6}, digit_sound{'7', Lang::Sounds::OGG_7},
          digit_sound{'8', Lang::Sounds::OGG_8}, digit_sound{'9', Lang::Sounds::OGG_9}}};
 
-    // This sentence uses 9KB of SRAM, so we need to wait for it to finish
-    Alert(Lang::Strings::ACTIVATION, message.c_str(), "link", Lang::Sounds::OGG_ACTIVATION);
+    auto display = Board::GetInstance().GetDisplay();
+    if (IsPairingScreenCode(code) && display->ShowPairingScreen(code, kPairingConsoleUrl)) {
+        // Play the prompt directly; Alert() would log the server message,
+        // which may repeat the code.
+        audio_service_.PlaySound(Lang::Sounds::OGG_ACTIVATION);
+    } else {
+        // Unsupported display or unexpected code format: keep the regular alert.
+        display->HidePairingScreen();
+        // This sentence uses 9KB of SRAM, so we need to wait for it to finish
+        Alert(Lang::Strings::ACTIVATION, message.c_str(), "link", Lang::Sounds::OGG_ACTIVATION);
+    }
 
     for (const auto& digit : code) {
         auto it = std::find_if(digit_sounds.begin(), digit_sounds.end(),
@@ -1389,6 +1424,7 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
     }
     ESP_LOGI(TAG, "Starting firmware upgrade from URL: %s", upgrade_url.c_str());
 
+    display->HidePairingScreen();
     Alert(Lang::Strings::OTA_UPGRADE, Lang::Strings::UPGRADING, "download",
           Lang::Sounds::OGG_UPGRADE);
     vTaskDelay(pdMS_TO_TICKS(3000));

@@ -7,11 +7,13 @@
 #include "wifi_board.h"
 
 #include "application.h"
+#include "assets/lang_config.h"
 #include "backlight.h"
 #include "display/lcd_display.h"
 
 #include <algorithm>
 #include <cstring>
+#include <string>
 
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_io.h>
@@ -28,6 +30,21 @@ using namespace sunton;
 constexpr char kTag[] = "SuntonVoice";
 constexpr int kAudioInputSampleRate = 16000;
 constexpr int kAudioOutputSampleRate = 24000;
+
+// Fixed high-contrast palette for the pairing screen; it ignores the theme so
+// the screen stays readable and needs no restyling on theme changes.
+constexpr uint32_t kPairingBgHex = 0x000000;
+constexpr uint32_t kPairingTextHex = 0xFFFFFF;
+constexpr uint32_t kPairingAccentHex = 0x64B5F6;
+
+// Enabled for the voice variant via CONFIG_LV_FONT_MONTSERRAT_48 in config.json.
+const lv_font_t* PairingCodeFont() {
+#if LV_FONT_MONTSERRAT_48
+    return &lv_font_montserrat_48;
+#else
+    return nullptr;
+#endif
+}
 
 class SuntonLcdDisplay : public RgbLcdDisplay {
 public:
@@ -51,7 +68,74 @@ public:
         lv_obj_add_event_cb(overlay, OnScreenClicked, LV_EVENT_CLICKED, nullptr);
     }
 
+    bool ShowPairingScreen(const std::string& code, const std::string& url) override {
+        DisplayLockGuard lock(this);
+        if (!lock) {
+            return false;
+        }
+        if (pairing_screen_ == nullptr) {
+            CreatePairingScreenLocked(url);
+        }
+        if (pairing_code_label_ == nullptr) {
+            return false;
+        }
+        // In-place update; leading zeros are shown as the server sent them.
+        lv_label_set_text(pairing_code_label_, code.c_str());
+        return true;
+    }
+
+    void HidePairingScreen() override {
+        DisplayLockGuard lock(this);
+        if (!lock || pairing_screen_ == nullptr) {
+            return;
+        }
+        lv_obj_del(pairing_screen_);  // Also removes the child labels.
+        pairing_screen_ = nullptr;
+        pairing_code_label_ = nullptr;
+    }
+
 private:
+    lv_obj_t* pairing_screen_ = nullptr;  // Child of the screen; valid under the lock only
+    lv_obj_t* pairing_code_label_ = nullptr;
+
+    void CreatePairingScreenLocked(const std::string& url) {
+        auto* screen = lv_screen_active();
+        auto* panel = lv_obj_create(screen);
+        lv_obj_remove_style_all(panel);
+        lv_obj_set_size(panel, LV_HOR_RES, LV_VER_RES);
+        lv_obj_align(panel, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_set_style_bg_color(panel, lv_color_hex(kPairingBgHex), 0);
+        lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(panel, 0, 0);
+        lv_obj_set_style_pad_all(panel, 24, 0);
+        // Labels inherit this colour; only the console address is accented.
+        lv_obj_set_style_text_color(panel, lv_color_hex(kPairingTextHex), 0);
+        lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(panel, 20, 0);
+        lv_obj_set_scrollbar_mode(panel, LV_SCROLLBAR_MODE_OFF);
+        // Clickable so taps do not reach the tap-to-talk overlay below.
+        lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+
+        auto* heading = lv_label_create(panel);
+        lv_label_set_text(heading, Lang::Strings::ACTIVATION);
+
+        pairing_code_label_ = lv_label_create(panel);
+        const lv_font_t* code_font = PairingCodeFont();
+        if (code_font != nullptr) {
+            lv_obj_set_style_text_font(pairing_code_label_, code_font, 0);
+        }
+        lv_label_set_text(pairing_code_label_, "");
+
+        auto* console = lv_label_create(panel);
+        lv_obj_set_style_text_color(console, lv_color_hex(kPairingAccentHex), 0);
+        lv_label_set_text(console, url.c_str());
+
+        pairing_screen_ = panel;
+    }
+
     static void OnScreenClicked(lv_event_t* event) {
         (void)event;
         auto& app = Application::GetInstance();
