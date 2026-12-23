@@ -1,0 +1,121 @@
+{
+ "name": "sunton-avatar-v1",
+ "canvas": [
+  320,
+  320
+ ],
+ "coordinate_origin": "top-left",
+ "format": {
+  "base": "base.png — opaque P-mode PNG, full canvas, already contains the original features",
+  "patches": "P-mode PNG with one tRNS transparent index; pixels inside the mask are opaque, the soft border is pre-blended with base into RGB, so compositing is a plain opaque paste through the mask",
+  "palette": "shared 256-color palette embedded in every PNG, quantized without dithering",
+  "compositing": "draw base.png, then paste each listed patch opaque at (x, y); no alpha math needed"
+ },
+ "layers": [
+  {
+   "id": "brows_l",
+   "file": "brows_l.png",
+   "x": 77,
+   "y": 125,
+   "w": 66,
+   "h": 34
+  },
+  {
+   "id": "brows_r",
+   "file": "brows_r.png",
+   "x": 177,
+   "y": 123,
+   "w": 68,
+   "h": 34
+  },
+  {
+   "id": "eyes_blink_l",
+   "file": "eyes_blink_l.png",
+   "x": 64,
+   "y": 142,
+   "w": 80,
+   "h": 88
+  },
+  {
+   "id": "eyes_blink_r",
+   "file": "eyes_blink_r.png",
+   "x": 179,
+   "y": 155,
+   "w": 73,
+   "h": 63
+  },
+  {
+   "id": "eyes_open_l",
+   "file": "eyes_open_l.png",
+   "x": 64,
+   "y": 142,
+   "w": 80,
+   "h": 88
+  },
+  {
+   "id": "eyes_open_r",
+   "file": "eyes_open_r.png",
+   "x": 179,
+   "y": 155,
+   "w": 73,
+   "h": 63
+  },
+  {
+   "id": "iris_l",
+   "file": "iris_l.png",
+   "x": 86,
+   "y": 177,
+   "w": 43,
+   "h": 43
+  },
+  {
+   "id": "iris_r",
+   "file": "iris_r.png",
+   "x": 191,
+   "y": 173,
+   "w": 45,
+   "h": 45
+  },
+  {
+   "id": "mouth_idle",
+   "file": "mouth_idle.png",
+   "x": 103,
+   "y": 232,
+   "w": 94,
+   "h": 50
+  },
+  {
+   "id": "mouth_talk",
+   "file": "mouth_talk.png",
+   "x": 103,
+   "y": 232,
+   "w": 94,
+   "h": 50
+  }
+ ],
+ "states": {
+  "idle": [
+   "eyes_open_l",
+   "eyes_open_r",
+   "iris_l",
+   "iris_r",
+   "brows_l",
+   "brows_r",
+   "mouth_idle"
+  ],
+  "blink": [
+   "eyes_blink_l",
+   "eyes_blink_r"
+  ],
+  "talk": [
+   "mouth_talk"
+  ]
+ },
+ "notes": [
+  "base.png already contains the original open eyes, irises, brows and idle mouth; the idle layers are identity copies of base regions, so idle is seamless by construction.",
+  "iris_l/iris_r and brows_l/brows_r are exported cut-out layers for future gaze/brow motion; in v1 gaze and brows do NOT move and base keeps the baked features.",
+  "blink swaps both eye sockets (separate L/R lid patches from the expression render, each independently registered); the lid masks cover the source upper lash arcs completely.",
+  "talk swaps the mouth region only (independently registered, organic mask around the open mouth and its glow); eyes and brows stay untouched.",
+  "the expression render is a separate ImageGen image; only mechanical crop/align/mask was used, the portrait was not redrawn."
+ ]
+}
