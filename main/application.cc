@@ -407,6 +407,15 @@ void Application::HandleActivationDoneEvent() {
     }
 }
 
+static bool HasCachedProtocolConfig() {
+    Settings mqtt("mqtt", false);
+    if (!mqtt.GetString("endpoint").empty()) {
+        return true;
+    }
+    Settings websocket("websocket", false);
+    return !websocket.GetString("url").empty();
+}
+
 void Application::ActivationTask() {
     // Create OTA object for activation process
     ota_ = std::make_unique<Ota>();
@@ -414,8 +423,15 @@ void Application::ActivationTask() {
     // Check for new assets version
     CheckAssetsVersion();
 
-    // Check for new firmware version
-    CheckNewVersion();
+    if (HasCachedProtocolConfig()) {
+        // The OTA endpoint is only needed to obtain server configuration and
+        // activation; skip its slow, unreliable version check on normal boots.
+        ESP_LOGI(TAG, "Cached server config found; skipping firmware version check");
+        ota_->MarkCurrentVersionValid();
+    } else {
+        // Check for new firmware version and fetch server configuration
+        CheckNewVersion();
+    }
 
     // Initialize the protocol
     InitializeProtocol();
@@ -543,10 +559,16 @@ void Application::CheckNewVersion() {
         retry_delay = 10;  // Reset retry delay
 
         if (ota_->HasNewVersion()) {
+#if CONFIG_DISABLE_AUTO_FIRMWARE_UPDATE
+            ESP_LOGW(TAG,
+                     "Ignoring firmware update %s (%s): automatic updates are disabled",
+                     ota_->GetFirmwareVersion().c_str(), ota_->GetFirmwareUrl().c_str());
+#else
             if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
                 return;  // This line will never be reached after reboot
             }
             // If upgrade failed, continue to normal operation
+#endif
         }
 
         // No new version, mark the current version as valid
@@ -592,8 +614,18 @@ void Application::InitializeProtocol() {
     } else if (ota_->HasWebsocketConfig()) {
         protocol_ = std::make_unique<WebsocketProtocol>();
     } else {
-        ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
-        protocol_ = std::make_unique<MqttProtocol>();
+        // Normal boots skip the OTA check when cached server settings exist;
+        // choose the protocol from those cached settings instead of the OTA flags.
+        Settings mqtt("mqtt", false);
+        Settings websocket("websocket", false);
+        if (!mqtt.GetString("endpoint").empty()) {
+            protocol_ = std::make_unique<MqttProtocol>();
+        } else if (!websocket.GetString("url").empty()) {
+            protocol_ = std::make_unique<WebsocketProtocol>();
+        } else {
+            ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
+            protocol_ = std::make_unique<MqttProtocol>();
+        }
     }
 
     protocol_->OnConnected([this]() { DismissAlert(); });

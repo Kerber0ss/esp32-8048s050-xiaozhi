@@ -4,7 +4,16 @@ config OTA_URL
     string "Default OTA URL"
     default "https://api.tenclass.net/xiaozhi/ota/"
     help
-        The application will access this URL to check for new firmwares and server address.
+        The application will access this URL to obtain the server address and
+        activation state when no cached server configuration is stored.
+
+config DISABLE_AUTO_FIRMWARE_UPDATE
+    bool "Disable automatic firmware updates from the OTA server"
+    default y
+    help
+        Ignore firmware update offers returned by the OTA endpoint. The fork
+        keeps its own board drivers, partition assets and local panel, so stock
+        upstream firmware must not replace it automatically.
 
 choice
     prompt "Flash Assets"
