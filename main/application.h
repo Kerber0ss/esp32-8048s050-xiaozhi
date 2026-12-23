@@ -173,6 +173,14 @@ private:
         false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ =
         false;  // Waiting for playback to drain before starting listening (auto mode)
+    // Uplink pacing: while this is in the future, MAIN_EVENT_SEND_AUDIO drops
+    // frames instead of sending them, because the last sendto() failed with
+    // ENOMEM (the lwIP tcpip thread is blocked on saturated WiFi TX buffers).
+    // tx_fail_streak_ counts consecutive failures; the pause grows with it and
+    // resets on the first success (see Run()).
+    int64_t tx_backoff_until_us_ = 0;
+    int64_t tx_backoff_log_time_us_ = 0;
+    int tx_fail_streak_ = 0;
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
 

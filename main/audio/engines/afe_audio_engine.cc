@@ -527,6 +527,20 @@ void AfeAudioEngine::ProcessingTask() {
             continue;
         }
 
+        // Ring-health heartbeat (A/B measurement): the feed ring fills when
+        // this task falls behind (starved CPU/PSRAM) and esp-sr drops silently
+        // on overflow. One line per second doubles as a fetch-liveness marker:
+        // silence here means fetch_with_delay is blocked.
+        {
+            static int64_t s_ringbuff_log_us = 0;
+            const int64_t now_us = esp_timer_get_time();
+            if (now_us - s_ringbuff_log_us >= 1000000) {
+                s_ringbuff_log_us = now_us;
+                ESP_LOGD(TAG, "AFE ringbuff free: %d%%",
+                         static_cast<int>(result->ringbuff_free_pct * 100.0f + 0.5f));
+            }
+        }
+
         EventBits_t bits = xEventGroupGetBits(event_group_);
         if (bits & kWakeWordEnabled) {
             HandleWakeWordResult(result);
@@ -557,6 +571,10 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
     }
 
     last_detected_wake_word_ = wake_words_[model_index];
+    // Ring state at the detection moment: a healthy ring proves the AFE input
+    // path was keeping up when the wake fired (A/B measurement).
+    ESP_LOGI(TAG, "WakeNet detected, ringbuff free: %d%%",
+             static_cast<int>(result->ringbuff_free_pct * 100.0f + 0.5f));
     xEventGroupClearBits(event_group_, kWakeWordEnabled);
     // UpdateActiveState marks the AFE controls dirty; the next loop iteration
     // of ProcessingTask disables WakeNet via ApplyAfeControls.

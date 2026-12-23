@@ -59,6 +59,22 @@ public:
         next_round_ = now + kIntervalUs + jitter_us;
     }
 
+    // The PING never left the device (sendto failed, e.g. a saturated WiFi
+    // TX path): restart the round window without consuming an attempt, so a
+    // transient link stall does not fabricate a probe timeout.
+    void SendFailed(int64_t now) { started_ = now; }
+
+    // Discard a failed round and start a fresh one shortly; used when the
+    // probe timed out although media recently went out (the UDP path is
+    // alive and the PINGs were merely lost or saturated).
+    void Restart(int64_t now) {
+        failed_ = false;
+        pending_ = false;
+        attempt_ = 0;
+        started_ = 0;
+        next_round_ = now + 5000000;
+    }
+
     bool Failed() const { return failed_; }
     int64_t ElapsedUs(int64_t now) const { return now - started_; }
     unsigned Attempts() const { return attempt_; }

@@ -188,6 +188,52 @@ The big-code font is `CONFIG_LV_FONT_MONTSERRAT_48`, enabled for the voice
 variant in `config.json`; the hook is the optional `ShowPairingScreen` /
 `HidePairingScreen` pair in `main/display/display.h`.
 
+## Built-in avatar (voice variant)
+
+The voice variant shows the approved white-teal portrait as the centered face
+on the main screen instead of the emoji glyph. It is built into the application
+image (`EMBED_FILES`, voice only; the OTA assets partition and the avatar
+storage work are untouched) as pre-converted native layers, so the device never
+decodes a PNG and the avatar needs no runtime allocation beyond the LVGL
+widgets themselves:
+
+- `avatar/base.png` (320 × 320) becomes `sunton_avatar_base.rgb565` (RGB565);
+  the three patches actually used — `eyes_blink_l.png`, `eyes_blink_r.png`,
+  `mouth_talk.png` — become planar `RGB565A8` files with their `manifest.json`
+  placements (the binary tRNS mask becomes the A8 plane). The artwork is not
+  redrawn; only the palette is quantised to RGB565. Regenerate the binaries
+  with `python3 scripts/gen_sunton_avatar.py` (or verify them with `--check`);
+  `scripts/tests/test_sunton_avatar.py` keeps sources and binaries in sync.
+- `SuntonLcdDisplay` places the avatar inside `emoji_box_`, so the clock,
+  status bar, chat text, tap-to-talk overlay and the pairing screen keep their
+  z-order and behaviour. One 50 ms LVGL timer drives everything: lids swap on
+  a randomised 2.5–5.5 s schedule for ~140–180 ms, and the mouth follows the
+  speaker level published lock-free by `SuntonAudioCodec::Write` (per-mille RMS
+  of the played PCM, measured before the volume attenuation so the thresholds
+  do not move with the panel volume). The mouth opens only while the device is
+  `speaking` with PCM fresher than 400 ms, with attack/release smoothing and
+  hysteresis, and closes at once on silence or a state change.
+- Fallback: with another message style, truncated resources, or widget
+  allocation failure the previous emoji presentation stays unchanged; a GIF
+  started while the avatar covers the face is stopped and released instead of
+  rendering into a hidden widget.
+
+How to check:
+
+```sh
+python3 scripts/gen_sunton_avatar.py --check        # binaries match the PNGs
+python3 -m unittest discover -s scripts/tests -v    # includes the avatar test
+python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice --language ru-RU
+```
+
+On the board, UART logs `SuntonVoice: Built-in avatar enabled (320x320)` during
+startup. Verify on the main screen: the portrait replaces the robot glyph; it
+blinks periodically without touching the clock, status or chat text; tapping
+still toggles the conversation; during a spoken answer the mouth follows the
+voice and closes in the pauses; after the answer the mouth stays closed. The
+first-pairing screen still covers everything, and the diagnostic variants are
+byte-for-byte unaffected (the resources are voice-only).
+
 ## Bench check
 
 - Before installing, disconnect external peripherals, remove the microSD card,
