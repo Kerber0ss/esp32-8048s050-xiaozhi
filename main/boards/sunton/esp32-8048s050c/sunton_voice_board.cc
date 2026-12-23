@@ -91,19 +91,21 @@ constexpr uint32_t kBlinkGapSpanMs = 3000;
 constexpr uint32_t kBlinkCloseMs = 140;  // lids stay closed this long
 constexpr uint32_t kBlinkCloseSpanMs = 40;
 
-// Mouth input from SuntonAudioCodec::Write: per-mille RMS of the played PCM
-// before the volume attenuation, plus its esp_timer timestamp. The level is
-// volume-independent; TTS speech sits well above the open threshold (about
-// -24 dBFS RMS, ~60 per-mille) while inter-word pauses fall below the close
-// threshold, so the 35/15 per-mille band separates speech from silence. The
-// mouth opens only while the device is speaking with PCM fresher than 400 ms
-// and closes on silence, stale PCM or a state change. Tune the two thresholds
-// here if the bench speech proves quieter.
+// Mouth input from SuntonAudioCodec::Write: the peak |sample| of the played
+// PCM at full scale (before the volume attenuation), plus its esp_timer
+// timestamp. The producer stores only the peak; this consumer converts it to
+// per-mille and smooths it. The level is volume-independent; typical speech
+// peaks sit well above the open threshold (~0.15-0.5 full scale) while
+// inter-word pauses and the room noise floor fall below the close threshold,
+// so the 80/30 per-mille band separates speech from silence. The mouth opens
+// only while the device is speaking with PCM fresher than 400 ms and closes
+// on silence, stale PCM or a state change. Tune the two thresholds here if
+// the bench speech proves quieter.
 constexpr uint32_t kMouthFreshMs = 400;       // stale PCM closes the mouth
 constexpr uint32_t kMouthAttackDivisor = 2;   // fast attack
 constexpr uint32_t kMouthReleaseDivisor = 8;  // slow release (~350 ms)
-constexpr uint32_t kMouthOpenPermille = 35;   // hysteresis: open above
-constexpr uint32_t kMouthClosePermille = 15;  // hysteresis: close below
+constexpr uint32_t kMouthOpenPermille = 80;   // hysteresis: open above (peak-based)
+constexpr uint32_t kMouthClosePermille = 30;  // hysteresis: close below (peak-based)
 
 // LVGL 9 image descriptor for a raw plane: RGB565 or planar RGB565A8 with the
 // alpha plane appended after the colour plane, the layout lv_draw_sw expects
@@ -142,8 +144,18 @@ public:
     }
 
     void SetupUI() override {
+        // Mirror the base-class guard: a duplicate call must not stack a
+        // second avatar, timer and tap overlay on top of the first one.
+        if (IsSetupUICalled()) {
+            ESP_LOGW(kTag, "SetupUI() called multiple times, skipping duplicate call");
+            return;
+        }
         RgbLcdDisplay::SetupUI();
         DisplayLockGuard lock(this);
+        if (!lock) {
+            ESP_LOGW(kTag, "SetupUI(): display lock timeout; avatar and tap overlay skipped");
+            return;
+        }
         // Build the avatar before the tap-to-talk overlay so the overlay, the
         // status/chat widgets above it and the pairing screen keep their order.
         CreateAvatarLocked();
@@ -257,6 +269,16 @@ private:
     }
 
     void CreateAvatarLocked() {
+        // A/B switch: the render-off baseline (emoji face) and the animated
+        // avatar were both bench-validated healthy (wakes fire, AFE ringbuff
+        // steady 100% in both runs), so the avatar stays on. Flip to false to
+        // isolate the render path in a future run without touching anything
+        // else.
+        constexpr bool kAvatarRenderEnabled = true;
+        if (!kAvatarRenderEnabled) {
+            ESP_LOGI(kTag, "Avatar render disabled for A/B; keeping the emoji face");
+            return;
+        }
         // Only the default message style has the centered emoji face the
         // avatar replaces; other styles keep the previous presentation.
         if (emoji_box_ == nullptr) {
@@ -361,7 +383,9 @@ private:
         const bool audible = Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking &&
                              static_cast<uint32_t>(now_ms - level.stamp_ms) <= kMouthFreshMs;
         if (audible) {
-            const uint32_t target = level.permille;
+            // Convert the peak to per-mille on the consumer side so the audio
+            // path stays free of multiply/sqrt/64-bit work.
+            const uint32_t target = (level.peak * 1000u) / 32768u;
             if (target > mouth_level_) {
                 mouth_level_ += (target - mouth_level_) / kMouthAttackDivisor;
             } else if (mouth_level_ > 0) {

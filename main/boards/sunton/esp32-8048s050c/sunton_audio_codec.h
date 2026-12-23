@@ -16,13 +16,16 @@ namespace sunton {
 
 // Avatar mouth input shared between the speaker path (producer) and the
 // avatar LVGL timer (consumer). Both sides use relaxed atomics only: no
-// mutex, no allocation, no blocking in the audio path.
+// mutex, no allocation, no blocking in the audio path. The producer stores a
+// raw peak only (int32 abs+compare per sample); the envelope smoothing and
+// thresholds live in the consumer, keeping sqrt/64-bit math out of the audio
+// path.
 struct PlaybackLevel {
-    uint32_t permille;  // 0..1000: RMS of the last speaker packet at full scale
+    uint32_t peak;      // 0..32768: peak |sample| of the last speaker packet, full scale
     uint32_t stamp_ms;  // esp_timer milliseconds when the packet was sent
 };
 
-void SetPlaybackLevel(uint32_t permille, uint32_t stamp_ms);
+void SetPlaybackLevel(uint32_t peak, uint32_t stamp_ms);
 PlaybackLevel GetPlaybackLevel();
 
 }  // namespace sunton

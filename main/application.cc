@@ -287,15 +287,42 @@ void Application::Run() {
         }
 
         if (bits & MAIN_EVENT_SEND_AUDIO) {
-            while (auto packet = audio_service_.PopPacketFromSendQueue()) {
-                if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
-                    // Drop the remaining packets. Leaving them in the queue would
-                    // stall the Opus codec task (it waits for queue space), which in
-                    // turn deadlocks the whole audio input pipeline, as no new
-                    // MAIN_EVENT_SEND_AUDIO event would ever be triggered again.
-                    while (audio_service_.PopPacketFromSendQueue())
-                        ;
-                    break;
+            // Pacing a saturated uplink (adaptive): sendto() on the connected
+            // UDP socket posts to the lwIP tcpip thread's small mailbox; while
+            // the tcpip thread is blocked inside udp_send waiting for WiFi
+            // driver TX buffers, the mailbox fills and send() fails with
+            // ENOMEM. After a failure, drop frames for a short backoff so the
+            // mailbox and the driver buffers can drain; grow the pause on
+            // consecutive failures and reset it on the first success, so the
+            // offer rate converges to what the air can carry instead of
+            // discarding fixed windows between utterances.
+            constexpr int64_t kTxBackoffBaseUs = 100000;  // 100 ms
+            constexpr int64_t kTxBackoffMaxUs = 800000;   // 800 ms
+            const int64_t now_us = esp_timer_get_time();
+            if (tx_backoff_until_us_ > now_us) {
+                while (audio_service_.PopPacketFromSendQueue())
+                    ;
+            } else {
+                while (auto packet = audio_service_.PopPacketFromSendQueue()) {
+                    if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
+                        // Drop the remaining packets. Leaving them in the queue would
+                        // stall the Opus codec task (it waits for queue space), which in
+                        // turn deadlocks the whole audio input pipeline, as no new
+                        // MAIN_EVENT_SEND_AUDIO event would ever be triggered again.
+                        const int64_t backoff_us = std::min<int64_t>(
+                            kTxBackoffBaseUs << std::min(tx_fail_streak_, 3), kTxBackoffMaxUs);
+                        tx_backoff_until_us_ = now_us + backoff_us;
+                        ++tx_fail_streak_;
+                        if (now_us - tx_backoff_log_time_us_ >= 1000000) {
+                            tx_backoff_log_time_us_ = now_us;
+                            ESP_LOGW(TAG, "UDP TX saturated; backing off %lld ms (streak %d)",
+                                     static_cast<long long>(backoff_us / 1000), tx_fail_streak_);
+                        }
+                        while (audio_service_.PopPacketFromSendQueue())
+                            ;
+                        break;
+                    }
+                    tx_fail_streak_ = 0;  // The link carried a frame: reset.
                 }
             }
         }

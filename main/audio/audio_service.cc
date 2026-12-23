@@ -88,6 +88,9 @@ void AudioService::Initialize(AudioCodec* codec) {
         PushTaskToEncodeQueue(kAudioTaskTypeEncodeToSendQueue, std::move(data));
     });
     audio_engine_->OnVadStateChange([this](bool speaking) {
+        if (speaking && !voice_detected_) {
+            debug_statistics_.vad_speech_count++;
+        }
         voice_detected_ = speaking;
         if (callbacks_.on_vad_change) {
             callbacks_.on_vad_change(speaking);
@@ -443,9 +446,11 @@ void AudioService::OpusCodecTask() {
                     decoded = true;
                 } else {
                     ESP_LOGE(TAG, "Failed to decode audio after resize, error code: %d", ret);
+                    debug_statistics_.decode_fail_count++;
                 }
             } else {
                 ESP_LOGE(TAG, "Audio decoder is not configured");
+                debug_statistics_.decode_fail_count++;
             }
 
             lock.lock();
@@ -496,6 +501,7 @@ void AudioService::OpusCodecTask() {
                              * audio is useless to the server, so drop the oldest packet. */
                             if (audio_send_queue_.size() >= MAX_SEND_PACKETS_IN_QUEUE) {
                                 audio_send_queue_.pop_front();
+                                debug_statistics_.send_drop_count++;
                             }
                             audio_send_queue_.push_back(std::move(packet));
                         }
@@ -616,11 +622,18 @@ bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> pa
                        audio_decode_queue_.size() < MAX_DECODE_PACKETS_IN_QUEUE;
             });
         } else {
+            debug_statistics_.rx_drop_count++;
             return false;
         }
     }
     if (service_stopped_.load() || generation != playback_generation_) {
+        debug_statistics_.rx_drop_count++;
         return false;
+    }
+    // Local PlaySound packets use wait=true; the default path is server audio,
+    // which is what the rx_* diagnostics count.
+    if (!wait) {
+        debug_statistics_.rx_audio_count++;
     }
     playback_drained_notified_ = false;
     audio_decode_queue_.push_back(std::move(packet));
@@ -635,6 +648,7 @@ std::unique_ptr<AudioStreamPacket> AudioService::PopPacketFromSendQueue() {
     }
     auto packet = std::move(audio_send_queue_.front());
     audio_send_queue_.pop_front();
+    debug_statistics_.send_count++;
     audio_queue_cv_.notify_all();
     return packet;
 }
@@ -718,6 +732,10 @@ void AudioService::EnableVoiceProcessing(bool enable) {
     ESP_LOGD(TAG, "%s voice processing", enable ? "Enabling" : "Disabling");
 
     if (enable) {
+        // A new listening phase starts here (the state machine re-enters
+        // listening after a server greeting too): summarise the phase that
+        // just ended before its counters are reset.
+        LogAndResetSessionStatistics();
         if (!InitializeAudioEngine()) {
             return;
         }
@@ -732,10 +750,15 @@ void AudioService::EnableVoiceProcessing(bool enable) {
         audio_engine_->EnableVoiceProcessing(true);
         xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_PROCESSOR_RUNNING);
     } else {
+        const bool had_session =
+            xEventGroupGetBits(event_group_) & AS_EVENT_AUDIO_PROCESSOR_RUNNING;
         if (audio_engine_initialized_) {
             audio_engine_->EnableVoiceProcessing(false);
         }
         xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_PROCESSOR_RUNNING);
+        if (had_session) {
+            LogAndResetSessionStatistics();
+        }
     }
 }
 
@@ -866,6 +889,59 @@ void AudioService::SetModelsList(srmodel_list_t* models_list) {
         return;
     }
     models_list_ = models_list;
+}
+
+void AudioService::LogAndResetSessionStatistics() {
+    DebugStatistics stats;
+    size_t decode_queue_size = 0;
+    size_t playback_queue_size = 0;
+    size_t send_queue_size = 0;
+    size_t encode_queue_size = 0;
+    bool decode_in_flight = false;
+    bool output_in_flight = false;
+    {
+        std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+        stats = debug_statistics_;
+        debug_statistics_ = DebugStatistics{};
+        decode_queue_size = audio_decode_queue_.size();
+        playback_queue_size = audio_playback_queue_.size();
+        send_queue_size = audio_send_queue_.size();
+        encode_queue_size = audio_encode_queue_.size();
+        decode_in_flight = decode_in_flight_;
+        output_in_flight = output_in_flight_;
+    }
+    const bool all_zero =
+        stats.input_count == 0 && stats.decode_count == 0 && stats.encode_count == 0 &&
+        stats.playback_count == 0 && stats.encode_drop_count == 0 && stats.vad_speech_count == 0 &&
+        stats.rx_audio_count == 0 && stats.rx_drop_count == 0 && stats.decode_fail_count == 0 &&
+        stats.send_count == 0 && stats.send_drop_count == 0;
+    if (all_zero) {
+        return;  // Nothing happened in this phase; keep the log compact.
+    }
+    // One compact line per listening phase: mic/VAD/encode/send counters for
+    // the uplink, rx/decode/playback counters for the downlink, queue depths
+    // and in-flight flags to see where the pipeline stands, plus the codec
+    // state (volume, output/input enable) that mutes or gates the audio.
+    ESP_LOGD(TAG,
+             "Session stats: mic=%lu vad=%lu enc=%lu encdrop=%lu sent=%lu senddrop=%lu | "
+             "rx=%lu rxdrop=%lu dec=%lu decfail=%lu play=%lu | "
+             "q dec=%u play=%u send=%u enc=%u decif=%d outif=%d | vol=%d out=%d in=%d",
+             static_cast<unsigned long>(stats.input_count),
+             static_cast<unsigned long>(stats.vad_speech_count),
+             static_cast<unsigned long>(stats.encode_count),
+             static_cast<unsigned long>(stats.encode_drop_count),
+             static_cast<unsigned long>(stats.send_count),
+             static_cast<unsigned long>(stats.send_drop_count),
+             static_cast<unsigned long>(stats.rx_audio_count),
+             static_cast<unsigned long>(stats.rx_drop_count),
+             static_cast<unsigned long>(stats.decode_count),
+             static_cast<unsigned long>(stats.decode_fail_count),
+             static_cast<unsigned long>(stats.playback_count),
+             static_cast<unsigned>(decode_queue_size), static_cast<unsigned>(playback_queue_size),
+             static_cast<unsigned>(send_queue_size), static_cast<unsigned>(encode_queue_size),
+             static_cast<int>(decode_in_flight), static_cast<int>(output_in_flight),
+             codec_->output_volume(), static_cast<int>(codec_->output_enabled()),
+             static_cast<int>(codec_->input_enabled()));
 }
 
 bool AudioService::IsAfeWakeWord() {
