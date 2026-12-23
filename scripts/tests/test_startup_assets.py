@@ -153,6 +153,10 @@ class StartupAssetsTests(unittest.TestCase):
                     void Stop() {}
                 };
             }
+            namespace device_clock {
+                inline void Init() {}
+                inline void NetworkConnected() {}
+            }
             class Assets {
             public:
                 static Assets& GetInstance() { static Assets assets; return assets; }

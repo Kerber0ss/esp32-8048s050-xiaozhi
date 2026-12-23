@@ -165,7 +165,6 @@ private:
     std::mutex wake_word_test_mutex_;
     WakeWordTestInfo wake_word_test_;
 
-    bool has_server_time_ = false;
     bool startup_completed_ = false;
     bool pending_startup_wake_word_hint_ = false;
     bool aborted_ = false;

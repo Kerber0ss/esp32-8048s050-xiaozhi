@@ -1,6 +1,7 @@
 #include "ota.h"
 #include "assets/lang_config.h"
 #include "cjson_utils.h"
+#include "device_clock.h"
 #include "protocols/protocol.h"
 #include "settings.h"
 #include "system_info.h"
@@ -221,29 +222,12 @@ NetworkResult<> Ota::CheckVersion() {
         ESP_LOGI(TAG, "No websocket section found!");
     }
 
-    has_server_time_ = false;
-    cJSON *server_time = cJSON_GetObjectItem(root, "server_time");
-    if (cJSON_IsObject(server_time)) {
-        cJSON *timestamp = cJSON_GetObjectItem(server_time, "timestamp");
-        cJSON *timezone_offset = cJSON_GetObjectItem(server_time, "timezone_offset");
-        
-        if (cJSON_IsNumber(timestamp)) {
-            // 设置系统时间
-            struct timeval tv;
-            double ts = timestamp->valuedouble;
-            
-            // 如果有时区偏移，计算本地时间
-            if (cJSON_IsNumber(timezone_offset)) {
-                ts += (timezone_offset->valueint * 60 * 1000); // 转换分钟为毫秒
-            }
-            
-            tv.tv_sec = (time_t)(ts / 1000);  // 转换毫秒为秒
-            tv.tv_usec = (suseconds_t)((long long)ts % 1000) * 1000;  // 剩余的毫秒转换为微秒
-            settimeofday(&tv, NULL);
-            has_server_time_ = true;
-        }
-    } else {
-        ESP_LOGW(TAG, "No server_time section found!");
+    // Seed the UTC clock during first activation if SNTP has not set it yet;
+    // device_clock keeps the guard so a fresh sync is never rolled back.
+    const cJSON* server_time = cJSON_GetObjectItem(root, "server_time");
+    const cJSON* timestamp = cJSON_GetObjectItem(server_time, "timestamp");
+    if (cJSON_IsNumber(timestamp) && !device_clock::SeedFromServerTime(timestamp->valuedouble)) {
+        ESP_LOGD(TAG, "server_time not used to seed the system clock");
     }
 
     has_new_version_ = false;
