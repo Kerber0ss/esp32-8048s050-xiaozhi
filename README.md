@@ -20,7 +20,7 @@ The project turns the board into a voice terminal: speak to it, see the recogniz
 - Diagnostic build for the screen, touch input, backlight brightness and passive Wi-Fi scanning.
 - Speaker diagnostics with a short 500 Hz test tone and quiet idle state.
 - Microphone diagnostic: 32-bit Philips I2S capture at 16 kHz (24-bit data in the left slot), 3-second record with RMS, peak, DC and clipping readout.
-- **Voice profile:** full XiaoZhi application with the 800 × 480 display, GT911 touch (tap the screen to start/stop a conversation), NS4168 speaker output at 24 kHz and continuous INMP441 capture at 16 kHz. Verified on the board: Wi-Fi setup, XiaZhi activation, touch-to-talk conversation with on-screen text and spoken replies.
+- **Voice profile:** full XiaoZhi application with the 800 × 480 display, GT911 touch (tap the screen to start/stop a conversation), NS4168 speaker output at 24 kHz, continuous INMP441 capture at 16 kHz, the local HTTP panel and ESP-SR WakeNet wake word (8 selectable models in assets with model/on-off/threshold settings and a microphone test in the panel). Verified on the board: Wi-Fi setup, XiaoZhi activation, touch-to-talk conversation with on-screen text and spoken replies, wake word detection and panel settings persisting across reboot.
 
 ## Project structure
 
@@ -44,8 +44,10 @@ python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-speaker-t
 # INMP441 microphone capture test
 python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-mic-test --language ru-RU --wake-word disabled
 
-# Full XiaoZhi voice profile (flash the merged image for the assets partition)
-python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice --language ru-RU --wake-word disabled
+# Full XiaoZhi voice profile (flash the merged image for the assets partition).
+# The voice variant's config.json packages 8 WakeNet models into assets; use
+# --wake-word MODEL[,MODEL...] to choose a different set or --wake-word disabled.
+python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice --language ru-RU
 ```
 
 Host-side tests:

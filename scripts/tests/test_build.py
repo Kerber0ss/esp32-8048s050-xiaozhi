@@ -840,10 +840,43 @@ class BuildOptionTests(unittest.TestCase):
         )
         self.assertEqual(model, "disabled")
         self.assertFalse(any(option.startswith("CONFIG_SR_WN_") for option in options))
+        self.assertFalse(any("WAKE_WORD_DEFAULT_MODEL" in option for option in options))
         self.assertIn("CONFIG_USE_AFE_WAKE_WORD=n", options)
         self.assertIn("CONFIG_USE_ESP_WAKE_WORD=n", options)
         self.assertIn("CONFIG_WAKE_WORD_DISABLED=y", options)
         self.assertEqual(symbols, ["CONFIG_WAKE_WORD_DISABLED"])
+
+    def test_multiple_wake_word_models_pack_into_one_assets_build(self):
+        model, options, symbols = build._wake_word_sdkconfig_options(
+            "hiesp, wn9_jarvis_tts,wn9_jarvis_tts,wn9_alexa",
+            "esp32s3",
+        )
+        self.assertEqual(model, "wn9_hiesp,wn9_jarvis_tts,wn9_alexa")
+        self.assertIn("CONFIG_USE_AFE_WAKE_WORD=y", options)
+        self.assertIn('CONFIG_WAKE_WORD_DEFAULT_MODEL="wn9_hiesp"', options)
+        self.assertEqual(
+            [option for option in options if option.startswith("CONFIG_SR_WN_")],
+            [
+                "CONFIG_SR_WN_WN9_HIESP=y",
+                "CONFIG_SR_WN_WN9_JARVIS_TTS=y",
+                "CONFIG_SR_WN_WN9_ALEXA=y",
+            ],
+        )
+        self.assertEqual(
+            symbols,
+            [
+                "CONFIG_USE_AFE_WAKE_WORD",
+                "CONFIG_SR_WN_WN9_HIESP",
+                "CONFIG_SR_WN_WN9_JARVIS_TTS",
+                "CONFIG_SR_WN_WN9_ALEXA",
+            ],
+        )
+
+    def test_wake_word_model_list_rejects_empty_and_disabled_mixes(self):
+        for value in ("hiesp,", "disabled,wn9_hiesp", ","):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "Invalid wake word"):
+                    build._wake_word_sdkconfig_options(value, "esp32s3")
 
     def test_incompatible_wake_word_model_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "WakeNet9s"):
@@ -1149,7 +1182,32 @@ class LanguageBuildTests(unittest.TestCase):
                         )
                         validate.assert_any_call([expected.split("=", 1)[0]], "--language")
                         models = [item for item in fragment if item.startswith("CONFIG_SR_WN_")]
-                        if variant["wake_word_supported"]:
+                        config = json.loads(
+                            (ROOT / "main/boards" / variant["board"] / "config.json").read_text()
+                        )
+                        build_entry = next(
+                            item for item in config["builds"]
+                            if item["name"] == variant["name"]
+                        )
+                        configured_wake_word = build_entry.get("wake_word")
+                        if variant["wake_word_supported"] and configured_wake_word:
+                            _, expected_options, expected_symbols = (
+                                build._wake_word_sdkconfig_options(
+                                    configured_wake_word, target
+                                )
+                            )
+                            self.assertEqual(
+                                models,
+                                [item for item in expected_options
+                                 if item.startswith("CONFIG_SR_WN_")],
+                            )
+                            self.assertIn(
+                                f'CONFIG_WAKE_WORD_DEFAULT_MODEL="'
+                                f'{configured_wake_word.split(",")[0]}"',
+                                fragment,
+                            )
+                            validate.assert_any_call(expected_symbols, "--wake-word")
+                        elif variant["wake_word_supported"]:
                             chinese = language in {"zh-CN", "zh-TW"}
                             if target in {"esp32c3", "esp32c5", "esp32c6"}:
                                 model = "WN9S_NIHAOXIAOZHI" if chinese else "WN9S_HIESP"

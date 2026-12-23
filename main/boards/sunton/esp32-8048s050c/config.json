@@ -59,7 +59,8 @@
                 "CONFIG_USJ_ENABLE_USB_SERIAL_JTAG=n",
                 "CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n",
                 "CONFIG_SUNTON_VOICE=y"
-            ]
+            ],
+            "wake_word": "wn9_hiesp,wn9_nihaoxiaozhi_tts,wn9_alexa,wn9_jarvis_tts,wn9_computer_tts,wn9_heywillow_tts,wn9_sophia_tts,wn9_mycroft_tts"
         }
     ]
 }

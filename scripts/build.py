@@ -329,17 +329,7 @@ def _wake_word_sdkconfig_options(
     wake_word: str,
     target: str,
 ) -> tuple[str, list[str], list[str]]:
-    """Map a wake-word model to implementation and model Kconfig options."""
-    normalized = wake_word.strip().casefold().replace("-", "_")
-    if normalized == "nihaoxiaozhi":
-        normalized = (
-            "wn9s_nihaoxiaozhi"
-            if target in _LITE_WAKE_WORD_TARGETS
-            else "wn9_nihaoxiaozhi_tts"
-        )
-    elif normalized == "hiesp":
-        normalized = "wn9s_hiesp" if target in _LITE_WAKE_WORD_TARGETS else "wn9_hiesp"
-
+    """Map wake-word models to implementation and model Kconfig options."""
     # Every build starts from a fresh sdkconfig. Models default to disabled in
     # ESP-SR; board and target presets must not select a particular model.
     options = [
@@ -349,32 +339,63 @@ def _wake_word_sdkconfig_options(
         "CONFIG_USE_CUSTOM_WAKE_WORD=n",
     ]
 
-    if normalized == "disabled":
-        options.append("CONFIG_WAKE_WORD_DISABLED=y")
-        return normalized, options, ["CONFIG_WAKE_WORD_DISABLED"]
-
-    if target not in _ESP_WAKE_WORD_TARGETS | _AFE_WAKE_WORD_TARGETS:
-        raise ValueError(f"Wake-word selection is not supported for target {target}")
-    if not _WAKE_WORD_MODEL_PATTERN.fullmatch(normalized):
+    tokens = [token.strip() for token in wake_word.split(",")]
+    if not tokens or any(not token for token in tokens):
         raise ValueError(
             f"Invalid wake word {wake_word!r}. Use 'disabled', "
             "'nihaoxiaozhi', 'hiesp', or an ESP-SR model name such as "
             "'wn9_jarvis_tts'."
         )
-    if target in _LITE_WAKE_WORD_TARGETS and not normalized.startswith("wn9s_"):
-        raise ValueError(
-            f"Target {target} supports WakeNet9s models only; "
-            f"{normalized!r} is not compatible"
-        )
+
+    normalized_models: list[str] = []
+    for token in tokens:
+        model = token.casefold().replace("-", "_")
+        if model == "disabled":
+            if len(tokens) != 1:
+                raise ValueError(
+                    f"Invalid wake word {wake_word!r}: 'disabled' cannot be "
+                    "combined with models"
+                )
+            options.append("CONFIG_WAKE_WORD_DISABLED=y")
+            return "disabled", options, ["CONFIG_WAKE_WORD_DISABLED"]
+        if model == "nihaoxiaozhi":
+            model = (
+                "wn9s_nihaoxiaozhi"
+                if target in _LITE_WAKE_WORD_TARGETS
+                else "wn9_nihaoxiaozhi_tts"
+            )
+        elif model == "hiesp":
+            model = "wn9s_hiesp" if target in _LITE_WAKE_WORD_TARGETS else "wn9_hiesp"
+
+        normalized = model
+        if target not in _ESP_WAKE_WORD_TARGETS | _AFE_WAKE_WORD_TARGETS:
+            raise ValueError(f"Wake-word selection is not supported for target {target}")
+        if not _WAKE_WORD_MODEL_PATTERN.fullmatch(normalized):
+            raise ValueError(
+                f"Invalid wake word {wake_word!r}. Use 'disabled', "
+                "'nihaoxiaozhi', 'hiesp', or an ESP-SR model name such as "
+                "'wn9_jarvis_tts'."
+            )
+        if target in _LITE_WAKE_WORD_TARGETS and not normalized.startswith("wn9s_"):
+            raise ValueError(
+                f"Target {target} supports WakeNet9s models only; "
+                f"{normalized!r} is not compatible"
+            )
+        if normalized not in normalized_models:
+            normalized_models.append(normalized)
 
     implementation = (
         "CONFIG_USE_AFE_WAKE_WORD"
         if target in _AFE_WAKE_WORD_TARGETS
         else "CONFIG_USE_ESP_WAKE_WORD"
     )
-    model_symbol = f"CONFIG_SR_WN_{normalized.upper()}"
-    options.extend((f"{implementation}=y", f"{model_symbol}=y"))
-    return normalized, options, [implementation, model_symbol]
+    options.append(f"{implementation}=y")
+    model_symbols = [f"CONFIG_SR_WN_{model.upper()}" for model in normalized_models]
+    options.extend(f"{symbol}=y" for symbol in model_symbols)
+    options.append(
+        f'CONFIG_WAKE_WORD_DEFAULT_MODEL="{normalized_models[0]}"'
+    )
+    return ",".join(normalized_models), options, [implementation, *model_symbols]
 
 ################################################################################
 # board / variant related functions
@@ -1628,7 +1649,16 @@ def build_board(
             ([option.split("=", 1)[0]], "--language")
         )
         wake_word_supported = _board_supports_wake_word(target, sdkconfig_append)
+        configured_wake_word = build.get("wake_word")
+        if configured_wake_word is not None and (
+            not isinstance(configured_wake_word, str) or not configured_wake_word.strip()
+        ):
+            raise ValueError(
+                f"{cfg_path}: build {name!r} wake_word must be a non-empty string"
+            )
         requested_wake_word = wake_word
+        if requested_wake_word is None:
+            requested_wake_word = configured_wake_word
         if requested_wake_word is None:
             requested_wake_word = "disabled"
             if wake_word_supported:
@@ -1797,8 +1827,10 @@ def main(argv: Optional[list[str]] = None) -> None:
         metavar="MODEL",
         help=(
             "Wake-word model (for example wn9_jarvis_tts), "
-            "'nihaoxiaozhi', 'hiesp', or 'disabled'. Defaults to nihaoxiaozhi "
-            "for zh-CN/zh-TW and hiesp otherwise; disabled on unsupported boards"
+            "'nihaoxiaozhi', 'hiesp', comma-separated models packaged into "
+            "assets, or 'disabled'. Defaults to the variant's configured "
+            "wake_word, then nihaoxiaozhi for zh-CN/zh-TW and hiesp otherwise; "
+            "disabled on unsupported boards"
         ),
     )
     parser.add_argument(

@@ -15,7 +15,8 @@ class AudioEngine {
 public:
     virtual ~AudioEngine() = default;
 
-    virtual bool Initialize(AudioCodec* codec, int frame_duration_ms, srmodel_list_t* models_list) = 0;
+    virtual bool Initialize(AudioCodec* codec, int frame_duration_ms,
+                            srmodel_list_t* models_list) = 0;
     virtual void Feed(std::vector<int16_t>&& data) = 0;
 
     virtual void EnableWakeWordDetection(bool enable) = 0;
@@ -28,6 +29,9 @@ public:
     virtual bool IsAfeWakeWord() const = 0;
     virtual std::vector<std::string> GetWakeWords() const = 0;
     virtual size_t GetFeedSize() const = 0;
+    virtual std::string GetWakeWordModel() const { return {}; }
+    virtual int GetWakeWordThreshold() const { return 0; }
+    virtual std::string GetWakeWordError() const { return {}; }
 
     virtual void OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback) = 0;
     virtual void OnOutput(std::function<void(std::vector<int16_t>&& data)> callback) = 0;

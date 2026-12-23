@@ -1,6 +1,7 @@
 #include "afe_audio_engine.h"
 
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <string_view>
 #include <vector>
@@ -9,8 +10,10 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp_vadn_models.h>
+#include <esp_wn_iface.h>
 
 #include "audio_service.h"
+#include "wake_word_config.h"
 #include "wake_words/custom_wake_word.h"
 
 #define TAG "AfeAudioEngine"
@@ -80,6 +83,22 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         }
     }
 
+    const auto wake_config = wake_word::LoadConfig();
+    wake_word::RuntimeStatus runtime;
+    runtime.initialized = true;
+    runtime.requested_enabled = wake_word::BuildSupportsWakeWord() && wake_config.enabled;
+    runtime.requested_model =
+        wake_config.model.empty() ? wake_word::DefaultModel() : wake_config.model;
+    runtime.requested_threshold = wake_config.threshold;
+
+    auto publish_runtime = [&]() {
+        const bool wakenet = wake_detector_ == WakeDetector::kWakeNet;
+        runtime.active_model = wakenet ? active_wake_word_model_ : std::string();
+        runtime.active_threshold = wakenet ? active_wake_word_threshold_ : 0;
+        runtime.error = wake_word_error_;
+        wake_word::SetRuntimeStatus(runtime);
+    };
+
     if (multinet_model_name != nullptr) {
         wake_detector_ = WakeDetector::kMultiNet;
         custom_wake_word_ = std::make_unique<CustomWakeWord>();
@@ -95,12 +114,44 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
             ESP_LOGE(TAG, "Failed to initialize MultiNet wake-word detector");
             custom_wake_word_.reset();
             wake_detector_ = WakeDetector::kNone;
+            wake_word_error_ = "не удалось инициализировать MultiNet";
+            publish_runtime();
             return false;
         }
     } else if (wakenet_model_name != nullptr) {
-        wake_detector_ = WakeDetector::kWakeNet;
+        if (!wake_word::BuildSupportsWakeWord()) {
+            ESP_LOGW(TAG, "Wake word models are present, but wake word is disabled in this build");
+        } else if (!runtime.requested_enabled) {
+            ESP_LOGI(TAG, "Wake word is disabled by configuration");
+        } else {
+            const bool user_selected = wake_config.model_explicit;
+            const std::string selected = runtime.requested_model;
+            if (!selected.empty() && wake_word::ModelAvailable(models_, selected)) {
+                wake_detector_ = WakeDetector::kWakeNet;
+                active_wake_word_model_ = selected;
+                active_wake_word_threshold_ = runtime.requested_threshold;
+            } else if (!user_selected) {
+                // Assets may have been replaced by an OTA update that keeps no
+                // compiled default; use any available model rather than failing.
+                const auto available = wake_word::ListModels(models_);
+                if (!available.empty()) {
+                    wake_detector_ = WakeDetector::kWakeNet;
+                    active_wake_word_model_ = available.front().model;
+                    active_wake_word_threshold_ = runtime.requested_threshold;
+                    ESP_LOGW(TAG, "Default wake word %s is unavailable, using %s", selected.c_str(),
+                             active_wake_word_model_.c_str());
+                } else {
+                    wake_word_error_ = "в assets нет моделей wake word";
+                }
+            } else {
+                wake_word_error_ = "модель wake word «" + selected + "» недоступна в assets";
+                ESP_LOGE(TAG, "Configured wake word model %s is not available in assets",
+                         selected.c_str());
+            }
+        }
 #if CONFIG_SEND_WAKE_WORD_DATA
-        if (!wake_word_audio_cache_.Initialize(16000 * 2)) {
+        if (wake_detector_ == WakeDetector::kWakeNet &&
+            !wake_word_audio_cache_.Initialize(16000 * 2)) {
             ESP_LOGW(TAG, "Wake-word audio upload disabled: PSRAM cache allocation failed");
         }
 #endif
@@ -109,6 +160,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     const bool needs_afe = kUseAfeForVoiceProcessing || wake_detector_ != WakeDetector::kNone;
     if (!needs_afe) {
         ESP_LOGI(TAG, "Initialized as raw engine because AFE features are disabled");
+        publish_runtime();
         return true;
     }
 
@@ -127,6 +179,10 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         afe_config_init(input_format.c_str(), models_, AFE_TYPE_FD, AFE_MODE_LOW_COST);
     if (afe_config == nullptr) {
         ESP_LOGE(TAG, "Failed to create AFE configuration");
+        if (wake_word_error_.empty() && runtime.requested_enabled) {
+            wake_word_error_ = "не удалось создать конфигурацию AFE";
+        }
+        publish_runtime();
         return false;
     }
 
@@ -143,30 +199,13 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     afe_config->wakenet_init = wake_detector_ == WakeDetector::kWakeNet;
     afe_config->wakenet_model_name = nullptr;
     afe_config->wakenet_model_name_2 = nullptr;
-    if (wake_detector_ == WakeDetector::kWakeNet && models_ != nullptr) {
-        std::vector<char*> wakenet_models;
-        for (int i = 0; i < models_->num; ++i) {
-            char* name = models_->model_name[i];
-            if (name != nullptr && strncmp(name, ESP_WN_PREFIX, strlen(ESP_WN_PREFIX)) == 0) {
-                wakenet_models.push_back(name);
-            }
-        }
-        if (!wakenet_models.empty()) {
-            afe_config->wakenet_model_name = wakenet_models[0];
-        }
-        if (wakenet_models.size() > 1) {
-            afe_config->wakenet_model_name_2 = wakenet_models[1];
-        }
-        // Only the two models selected above are active in the AFE.
+    afe_config->wakenet_mode = DET_MODE_90;
+    if (wake_detector_ == WakeDetector::kWakeNet && models_ != nullptr &&
+        !active_wake_word_model_.empty()) {
+        afe_config->wakenet_model_name = active_wake_word_model_.data();
         wake_words_.clear();
-        for (auto name : {afe_config->wakenet_model_name, afe_config->wakenet_model_name_2}) {
-            if (name == nullptr) {
-                continue;
-            }
-            auto words = esp_srmodel_get_wake_words(models_, name);
-            if (words == nullptr) {
-                continue;
-            }
+        char* words = esp_srmodel_get_wake_words(models_, active_wake_word_model_.data());
+        if (words != nullptr) {
             std::string_view remaining(words);
             while (!remaining.empty()) {
                 const auto end = remaining.find(';');
@@ -179,6 +218,10 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
                 }
                 remaining.remove_prefix(end + 1);
             }
+            std::free(words);
+        }
+        if (wake_words_.empty()) {
+            wake_words_.emplace_back(active_wake_word_model_);
         }
     }
     afe_config->agc_init = false;
@@ -192,16 +235,50 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     if (afe_iface_ != nullptr) {
         afe_data_ = afe_iface_->create_from_config(afe_config);
     }
+    if ((afe_iface_ == nullptr || afe_data_ == nullptr) &&
+        wake_detector_ == WakeDetector::kWakeNet) {
+        ESP_LOGE(TAG, "Failed to create FD AFE with WakeNet %s; retrying without wake word",
+                 active_wake_word_model_.c_str());
+        wake_word_error_ =
+            "не удалось загрузить модель wake word «" + active_wake_word_model_ + "»";
+        wake_detector_ = WakeDetector::kNone;
+        active_wake_word_model_.clear();
+        active_wake_word_threshold_ = 0;
+        wake_words_.clear();
+        afe_config->wakenet_init = false;
+        afe_config->wakenet_model_name = nullptr;
+        afe_config->wakenet_model_name_2 = nullptr;
+        afe_iface_ = esp_afe_handle_from_config(afe_config);
+        if (afe_iface_ != nullptr) {
+            afe_data_ = afe_iface_->create_from_config(afe_config);
+        }
+    }
     afe_config_free(afe_config);
 
     if (afe_iface_ == nullptr || afe_data_ == nullptr) {
         ESP_LOGE(TAG, "Failed to create FD AFE instance");
         afe_iface_ = nullptr;
         afe_data_ = nullptr;
+        if (wake_word_error_.empty() && runtime.requested_enabled) {
+            wake_word_error_ = "не удалось инициализировать аудиодвижок";
+        }
+        publish_runtime();
         return false;
     }
 
     if (wake_detector_ == WakeDetector::kWakeNet) {
+        if (active_wake_word_threshold_ > 0) {
+            int applied = afe_iface_->set_wakenet_threshold(
+                afe_data_, 1, static_cast<float>(active_wake_word_threshold_) / 10000.0f);
+            if (applied != 1) {
+                ESP_LOGW(TAG, "Failed to apply wake word threshold %d: result %d",
+                         active_wake_word_threshold_, applied);
+                active_wake_word_threshold_ = 0;
+            } else {
+                ESP_LOGI(TAG, "Wake word threshold set to %.4f",
+                         static_cast<float>(active_wake_word_threshold_) / 10000.0f);
+            }
+        }
         afe_iface_->disable_wakenet(afe_data_);
     }
     if (codec_->input_reference()) {
@@ -219,9 +296,13 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     }
     if (processing_task_stack_ == nullptr || processing_task_buffer_ == nullptr) {
         ESP_LOGE(TAG, "Failed to allocate AFE processing task memory");
+        if (wake_word_error_.empty()) {
+            wake_word_error_ = "недостаточно памяти для задачи AFE";
+        }
         afe_iface_->destroy(afe_data_);
         afe_data_ = nullptr;
         afe_iface_ = nullptr;
+        publish_runtime();
         return false;
     }
 
@@ -237,9 +318,13 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         ESP_LOGE(TAG, "Failed to create AFE processing task, internal free=%u largest=%u",
                  heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        if (wake_word_error_.empty()) {
+            wake_word_error_ = "не удалось создать задачу AFE";
+        }
         afe_iface_->destroy(afe_data_);
         afe_data_ = nullptr;
         afe_iface_ = nullptr;
+        publish_runtime();
         return false;
     }
 
@@ -252,6 +337,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
              heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
              heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    publish_runtime();
     return true;
 }
 

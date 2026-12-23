@@ -12,6 +12,7 @@
 #include "cjson_utils.h"
 #include "display.h"
 #include "system_info.h"
+#include "wake_word_config.h"
 #include "wifi_manager.h"
 #ifdef HAVE_LVGL
 #include "lvgl_theme.h"
@@ -27,6 +28,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -985,6 +987,198 @@ esp_err_t HandlePutWeather(httpd_req_t* req) {
     return SendJson(req, root.get());
 }
 
+// ---- wake word endpoints ----
+
+cJSON* BuildWakeWordJson() {
+    auto& app = Application::GetInstance();
+    auto& audio = app.GetAudioService();
+    const wake_word::Config config = wake_word::LoadConfig();
+    const wake_word::RuntimeStatus runtime = wake_word::GetRuntimeStatus();
+    const auto models = audio.GetAvailableWakeWordModels();
+
+    cJSON* root = cJSON_CreateObject();
+    if (root == nullptr) {
+        return nullptr;
+    }
+    const bool supported = wake_word::BuildSupportsWakeWord();
+    cJSON_AddBoolToObject(root, "supported", supported);
+    cJSON_AddBoolToObject(root, "enabled", config.enabled);
+    cJSON_AddStringToObject(root, "model", config.model.c_str());
+    if (config.threshold > 0) {
+        cJSON_AddNumberToObject(root, "threshold", static_cast<double>(config.threshold) / 10000.0);
+    } else {
+        cJSON_AddNullToObject(root, "threshold");
+    }
+
+    cJSON* available = cJSON_CreateArray();
+    if (available == nullptr) {
+        cJSON_Delete(root);
+        return nullptr;
+    }
+    cJSON_AddItemToObject(root, "available", available);
+    for (const auto& info : models) {
+        cJSON* item = cJSON_CreateObject();
+        if (item == nullptr) {
+            cJSON_Delete(root);
+            return nullptr;
+        }
+        cJSON_AddStringToObject(item, "model", info.model.c_str());
+        cJSON_AddStringToObject(item, "phrase", info.phrase.c_str());
+        if (info.default_threshold >= 0.4) {
+            cJSON_AddNumberToObject(item, "default_threshold", info.default_threshold);
+        } else {
+            cJSON_AddNullToObject(item, "default_threshold");
+        }
+        cJSON_AddItemToArray(available, item);
+    }
+
+    cJSON_AddBoolToObject(root, "engine_initialized", runtime.initialized);
+    cJSON_AddBoolToObject(root, "active_enabled", !runtime.active_model.empty());
+    cJSON_AddStringToObject(root, "active_model", runtime.active_model.c_str());
+    if (runtime.active_threshold > 0) {
+        cJSON_AddNumberToObject(root, "active_threshold",
+                                static_cast<double>(runtime.active_threshold) / 10000.0);
+    } else {
+        cJSON_AddNullToObject(root, "active_threshold");
+    }
+    const char* status = "unsupported";
+    if (supported) {
+        if (!runtime.initialized) {
+            status = "pending";
+        } else if (!runtime.requested_enabled) {
+            status = "disabled";
+        } else if (!runtime.error.empty()) {
+            status = "error";
+        } else if (!runtime.active_model.empty()) {
+            status = "ready";
+        } else {
+            status = "error";
+        }
+    }
+    cJSON_AddStringToObject(root, "status", status);
+    cJSON_AddStringToObject(root, "error", runtime.error.c_str());
+    const bool restart_required =
+        supported && runtime.initialized &&
+        (config.enabled != runtime.requested_enabled || config.model != runtime.requested_model ||
+         config.threshold != runtime.requested_threshold);
+    cJSON_AddBoolToObject(root, "restart_required", restart_required);
+
+    const WakeWordTestInfo test = app.GetWakeWordTestState();
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    cJSON* test_json = cJSON_CreateObject();
+    if (test_json == nullptr) {
+        cJSON_Delete(root);
+        return nullptr;
+    }
+    cJSON_AddBoolToObject(test_json, "active", test.active);
+    cJSON_AddBoolToObject(test_json, "detected", test.detected);
+    cJSON_AddBoolToObject(test_json, "timed_out", test.timed_out);
+    cJSON_AddStringToObject(test_json, "phrase", test.phrase.c_str());
+    const int64_t remaining_ms =
+        test.active && test.expires_at_ms > now_ms ? test.expires_at_ms - now_ms : 0;
+    cJSON_AddNumberToObject(test_json, "expires_in_ms", static_cast<double>(remaining_ms));
+    cJSON_AddItemToObject(root, "test", test_json);
+    return root;
+}
+
+esp_err_t HandleGetWakeWord(httpd_req_t* req) {
+    CJsonUniquePtr root(BuildWakeWordJson());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandlePutWakeWord(httpd_req_t* req) {
+    if (!wake_word::BuildSupportsWakeWord()) {
+        return SendError(req, "400 Bad Request", "wake word не поддерживается этой сборкой");
+    }
+    std::string error;
+    CJsonUniquePtr body(ParseJsonBody(req, error));
+    if (!body || !cJSON_IsObject(body.get())) {
+        return SendError(req, "400 Bad Request", error.empty() ? "ожидается JSON-объект" : error);
+    }
+    wake_word::Config config = wake_word::LoadConfig();
+    bool changed = false;
+
+    std::optional<bool> enabled;
+    if (!ParseOptionalBool(body.get(), "enabled", enabled, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    if (enabled) {
+        config.enabled = *enabled;
+        changed = true;
+    }
+
+    std::optional<std::string> model;
+    if (!ParseOptionalString(body.get(), "model", model, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    if (model) {
+        if (model->empty() || !wake_word::IsValidModelName(*model)) {
+            return SendError(req, "400 Bad Request", "некорректное имя модели wake word");
+        }
+        const auto available =
+            Application::GetInstance().GetAudioService().GetAvailableWakeWordModels();
+        if (available.empty()) {
+            return SendError(req, "400 Bad Request", "модели wake word не загружены из assets");
+        }
+        const bool found = std::any_of(
+            available.begin(), available.end(),
+            [&model](const wake_word::ModelInfo& item) { return item.model == *model; });
+        if (!found) {
+            return SendError(req, "400 Bad Request", "модель wake word недоступна: " + *model);
+        }
+        config.model = *model;
+        changed = true;
+    }
+
+    if (cJSON_HasObjectItem(body.get(), "threshold")) {
+        const cJSON* item = cJSON_GetObjectItemCaseSensitive(body.get(), "threshold");
+        if (cJSON_IsNull(item)) {
+            config.threshold = 0;
+            changed = true;
+        } else if (cJSON_IsNumber(item)) {
+            const double value = item->valuedouble;
+            if (!std::isfinite(value) || value < 0.4 || value > 0.9999) {
+                return SendError(req, "400 Bad Request", "порог должен быть от 0.4 до 0.9999");
+            }
+            const int scaled = static_cast<int>(value * 10000.0 + 0.5);
+            if (scaled < wake_word::kMinThreshold || scaled > wake_word::kMaxThreshold) {
+                return SendError(req, "400 Bad Request", "порог должен быть от 0.4 до 0.9999");
+            }
+            config.threshold = scaled;
+            changed = true;
+        } else {
+            return SendError(req, "400 Bad Request", "поле threshold должно быть числом или null");
+        }
+    }
+
+    if (!changed) {
+        return SendError(req, "400 Bad Request", "нет полей enabled, model или threshold");
+    }
+    if (!wake_word::SaveConfig(config, &error)) {
+        return SendError(req, "500 Internal Server Error", error);
+    }
+    CJsonUniquePtr root(BuildWakeWordJson());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandleWakeWordTest(httpd_req_t* req) {
+    std::string error;
+    if (!Application::GetInstance().StartWakeWordTest(10000, &error)) {
+        return SendError(req, "409 Conflict", error);
+    }
+    CJsonUniquePtr root(BuildWakeWordJson());
+    if (!root) {
+        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
+    }
+    return SendJson(req, root.get());
+}
+
 template <esp_err_t (*Handler)(httpd_req_t*)>
 esp_err_t Guarded(httpd_req_t* req) {
     if (!RequireWriteGuard(req)) {
@@ -1017,6 +1211,9 @@ const HandlerEntry kHandlers[] = {
     {"/api/v1/radio/check", HTTP_POST, Guarded<HandleCheckRadioUrl>},
     {"/api/v1/weather", HTTP_GET, HandleGetWeather},
     {"/api/v1/weather", HTTP_PUT, Guarded<HandlePutWeather>},
+    {"/api/v1/wake-word", HTTP_GET, HandleGetWakeWord},
+    {"/api/v1/wake-word", HTTP_PUT, Guarded<HandlePutWakeWord>},
+    {"/api/v1/wake-word/test", HTTP_POST, Guarded<HandleWakeWordTest>},
 };
 
 }  // namespace

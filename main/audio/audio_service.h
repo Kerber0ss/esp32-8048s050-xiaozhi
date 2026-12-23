@@ -24,6 +24,7 @@
 #include "fixed_queue.h"
 #include "ogg_demuxer.h"
 #include "protocol.h"
+#include "wake_word_config.h"
 
 /*
  * There are two types of audio data flow:
@@ -123,6 +124,7 @@ public:
     std::unique_ptr<AudioStreamPacket> PopWakeWordPacket();
     const std::string& GetLastWakeWord() const;
     std::vector<std::string> GetWakeWords() const;
+    std::vector<wake_word::ModelInfo> GetAvailableWakeWordModels() const;
     bool IsVoiceDetected() const { return voice_detected_; }
     bool IsIdle();
     bool IsPlaybackIdle();

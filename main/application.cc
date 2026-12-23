@@ -11,6 +11,7 @@
 #include "settings.h"
 #include "system_info.h"
 #include "text_glyph_payload.h"
+#include "wake_word_config.h"
 #include "websocket_protocol.h"
 
 #include <driver/gpio.h>
@@ -953,6 +954,11 @@ void Application::HandleWakeWordDetectedEvent() {
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
 
+    if (ConsumeWakeWordTestDetection(wake_word)) {
+        audio_service_.EnableWakeWordDetection(true);
+        return;
+    }
+
     if (state == kDeviceStateIdle) {
         BeginWakeWordInvoke(wake_word);
     } else if (state == kDeviceStateNotifying) {
@@ -1048,6 +1054,9 @@ void Application::HandleStateChangedEvent() {
     // Any state change invalidates a pending deferred listening start;
     // the Listening case below re-arms it when needed.
     pending_listening_start_ = false;
+    if (new_state != kDeviceStateIdle) {
+        CancelWakeWordTest();
+    }
 
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
@@ -1380,6 +1389,70 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
         Reboot();
         return true;
     }
+}
+
+bool Application::StartWakeWordTest(int duration_ms, std::string* error) {
+    auto fail = [&](const char* message) {
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    if (!wake_word::BuildSupportsWakeWord()) {
+        return fail("wake word не поддерживается этой сборкой");
+    }
+    if (GetDeviceState() != kDeviceStateIdle) {
+        return fail("тест доступен только в режиме ожидания");
+    }
+    if (!audio_service_.IsWakeWordRunning()) {
+        return fail("wake word не запущен; проверьте настройки и перезагрузите плату");
+    }
+    duration_ms = std::clamp(duration_ms, 1000, 30000);
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    std::lock_guard<std::mutex> lock(wake_word_test_mutex_);
+    wake_word_test_ = WakeWordTestInfo{};
+    wake_word_test_.active = true;
+    wake_word_test_.expires_at_ms = now_ms + duration_ms;
+    return true;
+}
+
+void Application::CancelWakeWordTest() {
+    std::lock_guard<std::mutex> lock(wake_word_test_mutex_);
+    if (wake_word_test_.active) {
+        wake_word_test_.active = false;
+    }
+}
+
+WakeWordTestInfo Application::GetWakeWordTestState() {
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    std::lock_guard<std::mutex> lock(wake_word_test_mutex_);
+    if (wake_word_test_.active && now_ms >= wake_word_test_.expires_at_ms) {
+        wake_word_test_.active = false;
+        wake_word_test_.timed_out = true;
+    }
+    return wake_word_test_;
+}
+
+bool Application::ConsumeWakeWordTestDetection(const std::string& wake_word) {
+    if (GetDeviceState() != kDeviceStateIdle) {
+        return false;
+    }
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    std::lock_guard<std::mutex> lock(wake_word_test_mutex_);
+    if (!wake_word_test_.active) {
+        return false;
+    }
+    if (now_ms >= wake_word_test_.expires_at_ms) {
+        wake_word_test_.active = false;
+        wake_word_test_.timed_out = true;
+        return false;
+    }
+    wake_word_test_.active = false;
+    wake_word_test_.detected = true;
+    wake_word_test_.detected_at_ms = now_ms;
+    wake_word_test_.phrase = wake_word;
+    ESP_LOGI(TAG, "Wake word test detected: %s", wake_word.c_str());
+    return true;
 }
 
 void Application::WakeWordInvoke(const std::string& wake_word) {

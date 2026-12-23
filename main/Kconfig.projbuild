@@ -210,6 +210,14 @@ choice WAKE_WORD_TYPE
 
 endchoice
 
+config WAKE_WORD_DEFAULT_MODEL
+    string "Default Wake Word Model"
+    default "wn9_hiesp"
+    depends on USE_AFE_WAKE_WORD || USE_ESP_WAKE_WORD
+    help
+        WakeNet model used when no model was selected in the local panel.
+        scripts/build.py sets it to the first model passed via --wake-word.
+
 config CUSTOM_WAKE_WORD
     string "Custom Wake Word"
     default "xiao tu dou"
