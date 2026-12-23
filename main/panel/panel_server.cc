@@ -10,6 +10,7 @@
 #include "backlight.h"
 #include "board.h"
 #include "cjson_utils.h"
+#include "device_clock.h"
 #include "display.h"
 #include "system_info.h"
 #include "wake_word_config.h"
@@ -381,6 +382,9 @@ cJSON* BuildSettingsJson(const std::optional<int>& volume_override = std::nullop
         theme = display->GetTheme()->name();
     }
     cJSON_AddStringToObject(screen, "theme", theme.c_str());
+    cJSON* clock = cJSON_CreateObject();
+    cJSON_AddItemToObject(root_obj, "clock", clock);
+    cJSON_AddStringToObject(clock, "timezone", device_clock::GetTimezone());
     return root_obj;
 }
 
@@ -406,6 +410,7 @@ esp_err_t HandlePutSettings(httpd_req_t* req) {
     std::optional<int> volume;
     std::optional<int> brightness;
     std::optional<std::string> theme;
+    std::optional<std::string> timezone;
     if (!ParseIntInRange(body.get(), "volume", 0, 100, volume, error)) {
         return SendError(req, "400 Bad Request", error);
     }
@@ -433,10 +438,26 @@ esp_err_t HandlePutSettings(httpd_req_t* req) {
         return SendError(req, "400 Bad Request", "тема недоступна");
 #endif
     }
-    if (!volume && !brightness && !theme) {
+    if (!ParseOptionalString(body.get(), "timezone", timezone, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    if (timezone && !device_clock::IsValidTimezone(timezone->c_str())) {
+        return SendError(req, "400 Bad Request", "неизвестный часовой пояс: " + *timezone);
+    }
+    if (!volume && !brightness && !theme && !timezone) {
         return SendError(req, "400 Bad Request", "нет настроек для изменения");
     }
 
+    // Apply the timezone first: a persisting failure must not leave volume,
+    // brightness or theme changed while the request answers 500.
+    if (timezone) {
+        const auto err = device_clock::SetTimezone(timezone->c_str());
+        if (err != ESP_OK) {
+            return SendError(
+                req, "500 Internal Server Error",
+                std::string("не удалось сохранить часовой пояс: ") + esp_err_to_name(err));
+        }
+    }
     if (volume) {
         codec->SetOutputVolume(*volume);
     }
@@ -512,6 +533,11 @@ esp_err_t HandleStatus(httpd_req_t* req) {
     } else {
         cJSON_AddNullToObject(network, "rssi");
     }
+
+    cJSON* clock = cJSON_CreateObject();
+    cJSON_AddItemToObject(root.get(), "clock", clock);
+    cJSON_AddStringToObject(clock, "timezone", device_clock::GetTimezone());
+    cJSON_AddBoolToObject(clock, "time_set", device_clock::IsTimeSet());
 
     cJSON* audio = cJSON_CreateObject();
     cJSON_AddItemToObject(root.get(), "audio", audio);

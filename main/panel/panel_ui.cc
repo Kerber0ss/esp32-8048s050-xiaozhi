@@ -76,6 +76,19 @@ button.btn:disabled{opacity:.5;cursor:default}
     <p class="hint">Изменения применяются сразу и сохраняются в NVS. Тема применяется к экрану устройства.</p>
   </div>
   <div class="card">
+    <h2>Часы</h2>
+    <div class="grid">
+      <label>Часовой пояс
+        <select id="tz">
+          <option value="UTC">UTC</option>
+          <option value="Europe/Kyiv">Europe/Kyiv (EET/EEST, летнее время)</option>
+        </select>
+      </label>
+    </div>
+    <p class="hint" id="tz-status">–</p>
+    <p class="hint">Системное время хранится в UTC и синхронизируется по SNTP после подключения к Wi-Fi; пояс применяется к часам на экране и сохраняется в NVS. До установки времени часы на экране не отображаются.</p>
+  </div>
+  <div class="card">
     <h2>Wake word</h2>
     <p class="hint" id="ww-info">Загрузка…</p>
     <div id="ww-controls">
@@ -275,6 +288,12 @@ async function loadStatus() {
     if (document.activeElement !== $('theme')) {
       $('theme').value = s.screen.theme || 'light';
     }
+    if (s.clock) {
+      if (document.activeElement !== $('tz')) $('tz').value = s.clock.timezone || 'UTC';
+      $('tz-status').textContent = s.clock.time_set
+        ? 'Время установлено.'
+        : 'Время ещё не установлено; часы появятся после синхронизации.';
+    }
   } catch (e) {
     setConn(false, 'нет связи');
   }
@@ -288,6 +307,7 @@ async function applySetting(patch) {
     $('brightness').value = s.screen.brightness;
     $('brightness-val').textContent = s.screen.brightness + '%';
     $('theme').value = s.screen.theme;
+    if (s.clock) $('tz').value = s.clock.timezone || 'UTC';
     showToast('Сохранено');
   } catch (e) {
     showToast(e.message, true);
@@ -300,6 +320,7 @@ $('brightness').addEventListener('input', () => { $('brightness-val').textConten
 $('volume').addEventListener('change', () => applySetting({ volume: Number($('volume').value) }));
 $('brightness').addEventListener('change', () => applySetting({ brightness: Number($('brightness').value) }));
 $('theme').addEventListener('change', () => applySetting({ theme: $('theme').value }));
+$('tz').addEventListener('change', () => applySetting({ timezone: $('tz').value }));
 $('reboot').addEventListener('click', async () => {
   if (!confirm('Перезагрузить устройство?')) return;
   try {

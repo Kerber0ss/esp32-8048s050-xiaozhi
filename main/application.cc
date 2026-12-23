@@ -4,6 +4,7 @@
 #include "audio_codec.h"
 #include "board.h"
 #include "cjson_utils.h"
+#include "device_clock.h"
 #include "display.h"
 #include "mcp_server.h"
 #include "mqtt_protocol.h"
@@ -67,6 +68,7 @@ Application::~Application() {
 bool Application::SetDeviceState(DeviceState state) { return state_machine_.TransitionTo(state); }
 
 void Application::Initialize() {
+    device_clock::Init();
     auto& board = Board::GetInstance();
     SetDeviceState(kDeviceStateStarting);
 
@@ -323,6 +325,7 @@ void Application::Run() {
 
 void Application::HandleNetworkConnectedEvent() {
     ESP_LOGI(TAG, "Network connected");
+    device_clock::NetworkConnected();
     panel::PanelServer::GetInstance().Start();
     auto& wifi = WifiManager::GetInstance();
     if (wifi.IsConnected()) {
@@ -354,6 +357,8 @@ void Application::HandleNetworkConnectedEvent() {
 }
 
 void Application::HandleNetworkDisconnectedEvent() {
+    // The device clock keeps its last synchronized time and lwIP SNTP keeps
+    // retrying; a reconnect restarts SNTP from HandleNetworkConnectedEvent.
     panel::PanelServer::GetInstance().Stop();
     // Close current conversation when network disconnected
     auto state = GetDeviceState();
@@ -376,8 +381,6 @@ void Application::HandleActivationDoneEvent() {
 
     SystemInfo::PrintHeapStats();
     SetDeviceState(kDeviceStateIdle);
-
-    has_server_time_ = ota_->HasServerTime();
 
     // Protocol start may have already raised MAIN_EVENT_ERROR. Do not replace
     // that alert with the "ready" UI/sound — the main loop can process both
