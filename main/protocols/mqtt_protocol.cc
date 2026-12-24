@@ -262,7 +262,11 @@ bool MqttProtocol::SendAudio(std::unique_ptr<AudioStreamPacket> packet) {
     }
 
     // Send without holding channel_mutex_ (see above).
-    return udp->Send(encrypted) > 0;
+    const int sent = udp->Send(encrypted);
+    if (sent > 0) {
+        last_media_send_us_.store(esp_timer_get_time(), std::memory_order_relaxed);
+    }
+    return sent > 0;
 }
 
 void MqttProtocol::CloseAudioChannel(bool send_goodbye) {
@@ -743,28 +747,30 @@ void MqttProtocol::ProcessPending() {
     // Socket readiness and timer events are the only callers. Both run in the
     // application's existing send context, so no additional sender lock is needed.
     std::shared_ptr<Udp> udp;
+    std::shared_ptr<ProbeChannel> channel;
     std::string packet;
     bool failed = false;
     bool crypto_error = false;
     {
         std::lock_guard<std::mutex> lock(channel_mutex_);
-        const auto channel = probe_channel_;
-        if (channel == nullptr || udp_ == nullptr) {
+        channel = probe_channel_;
+        const auto ch = channel;
+        if (ch == nullptr || udp_ == nullptr) {
             return;
         }
         const auto now = esp_timer_get_time();
-        if (channel->receiving_pong.load()) {
+        if (ch->receiving_pong.load()) {
             // Give an already arriving PONG the opportunity to finish validation.
             ArmProbeTimer(now + 10000);
             return;
         }
-        auto action = channel->probe.Poll(now);
+        auto action = ch->probe.Poll(now);
         failed = action == UdpProbe::Action::Failed;
         if (action == UdpProbe::Action::Send) {
-            auto& bytes = channel->probe.Packet();
+            auto& bytes = ch->probe.Packet();
             size_t length = 0;
             const auto algorithm = PSA_ALG_TRUNCATED_MAC(PSA_ALG_HMAC(PSA_ALG_SHA_256), 16);
-            if (psa_mac_compute(channel->key, algorithm, bytes.data(), 16, bytes.data() + 16, 16,
+            if (psa_mac_compute(ch->key, algorithm, bytes.data(), 16, bytes.data() + 16, 16,
                                 &length) != PSA_SUCCESS ||
                 length != 16) {
                 failed = true;
@@ -778,16 +784,47 @@ void MqttProtocol::ProcessPending() {
             esp_timer_stop(probe_timer_);
         } else {
             // Arm before Send: a fast PONG may replace this with the next-period timer.
-            ArmProbeTimer(channel->probe.NextActionAt());
+            ArmProbeTimer(ch->probe.NextActionAt());
+        }
+    }
+    if (udp != nullptr) {
+        // A modem send may wait for AT, but never retain channel_mutex_ or wait for PONG.
+        if (udp->Send(packet) <= 0) {
+            // The PING never left (e.g. the WiFi TX path is saturated): restart
+            // the round window instead of burning the deadline on a packet that
+            // was never sent.
+            std::lock_guard<std::mutex> lock(channel_mutex_);
+            if (probe_channel_ == channel) {
+                channel->probe.SendFailed(esp_timer_get_time());
+                ArmProbeTimer(channel->probe.NextActionAt());
+            }
         }
     }
     if (failed) {
-        // Already on the main task; report and close directly, without another Schedule.
-        SetError(crypto_error ? Lang::Strings::SERVER_ERROR : Lang::Strings::SERVER_TIMEOUT,
-                 crypto_error ? "udp_probe_auth_error" : "udp_probe_timeout");
-        CloseAudioChannel();
-    } else if (udp != nullptr) {
-        // A modem send may wait for AT, but never retain channel_mutex_ or wait for PONG.
-        udp->Send(packet);
+        // A probe timeout only means "no PONG heard", not "the path is dead":
+        // media frames may still be going out. Tolerate the timeout while a
+        // media frame was sent recently and re-arm a fresh probe round;
+        // otherwise report and close as before.
+        constexpr int64_t kMediaAliveUs = 2000000;
+        const int64_t now_us = esp_timer_get_time();
+        const int64_t last_media_us = last_media_send_us_.load(std::memory_order_relaxed);
+        bool tolerate = false;
+        {
+            std::lock_guard<std::mutex> lock(channel_mutex_);
+            tolerate = channel != nullptr && !crypto_error && last_media_us != 0 &&
+                       now_us - last_media_us < kMediaAliveUs && channel->probe.Failed();
+            if (tolerate) {
+                ESP_LOGW(TAG, "UDP probe timeout ignored; media sent %lld ms ago",
+                         static_cast<long long>((now_us - last_media_us) / 1000));
+                channel->probe.Restart(now_us);
+                ArmProbeTimer(channel->probe.NextActionAt());
+            }
+        }
+        if (!tolerate) {
+            // Already on the main task; report and close directly, without another Schedule.
+            SetError(crypto_error ? Lang::Strings::SERVER_ERROR : Lang::Strings::SERVER_TIMEOUT,
+                     crypto_error ? "udp_probe_auth_error" : "udp_probe_timeout");
+            CloseAudioChannel();
+        }
     }
 }

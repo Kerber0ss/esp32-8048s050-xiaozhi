@@ -13,12 +13,33 @@
 #include <driver/gpio.h>
 #include <driver/i2s_std.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 
 namespace {
 constexpr char kTag[] = "SuntonAudio";
 constexpr int kMicWarmupSamples = 32000;  // 2 s at 16 kHz
 constexpr float kMicHpfAlpha = 0.97f;     // DC blocker, ~76 Hz at 16 kHz
+std::atomic<uint32_t> g_playback_peak{0};
+std::atomic<uint32_t> g_playback_stamp_ms{0};
 }  // namespace
+
+namespace sunton {
+
+void SetPlaybackLevel(uint32_t peak, uint32_t stamp_ms) {
+    g_playback_peak.store(peak, std::memory_order_relaxed);
+    g_playback_stamp_ms.store(stamp_ms, std::memory_order_relaxed);
+}
+
+PlaybackLevel GetPlaybackLevel() {
+    PlaybackLevel level;
+    // Read the stamp first: a stale stamp closes the mouth even if the level
+    // load lags by one packet.
+    level.stamp_ms = g_playback_stamp_ms.load(std::memory_order_relaxed);
+    level.peak = g_playback_peak.load(std::memory_order_relaxed);
+    return level;
+}
+
+}  // namespace sunton
 
 SuntonAudioCodec::SuntonAudioCodec(int input_sample_rate, int output_sample_rate) {
     duplex_ = false;
@@ -175,12 +196,25 @@ int SuntonAudioCodec::Write(const int16_t* data, int samples) {
     write_buffer_.resize(samples * 2);
     const int volume = std::clamp(output_volume_, 0, 100);
     const int64_t volume_factor = static_cast<int64_t>(volume) * volume;  // /10000
+    // Avatar mouth input: peak of the raw PCM before the volume attenuation,
+    // so the display thresholds do not move with the user's volume; muted
+    // output reports silence. Bounded and cheap: one abs+compare per sample,
+    // no sqrt, no 64-bit math, no allocation, no extra lock. The consumer
+    // (avatar timer) derives the envelope and the thresholds from the peak.
+    const bool measure_level = volume > 0;
+    int32_t chunk_peak = 0;
     for (int i = 0; i < samples; ++i) {
         int32_t scaled =
             static_cast<int32_t>(static_cast<int64_t>(data[i]) * volume_factor / 10000);
         scaled = std::clamp<int32_t>(scaled, -32768, 32767);
         write_buffer_[2 * i] = static_cast<int16_t>(scaled);
         write_buffer_[2 * i + 1] = static_cast<int16_t>(scaled);
+        if (measure_level) {
+            const int32_t magnitude = data[i] < 0 ? -data[i] : data[i];
+            if (magnitude > chunk_peak) {
+                chunk_peak = magnitude;
+            }
+        }
     }
     size_t written = 0;
     const esp_err_t result = i2s_channel_write(
@@ -189,6 +223,8 @@ int SuntonAudioCodec::Write(const int16_t* data, int samples) {
         ESP_LOGW(kTag, "NS4168 write failed: %s", esp_err_to_name(result));
         return 0;
     }
+    sunton::SetPlaybackLevel(static_cast<uint32_t>(chunk_peak),
+                             static_cast<uint32_t>(esp_timer_get_time() / 1000));
     return static_cast<int>(written / (2 * sizeof(int16_t)));
 }
 

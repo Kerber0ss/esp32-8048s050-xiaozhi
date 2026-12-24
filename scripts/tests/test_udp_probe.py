@@ -288,6 +288,9 @@ struct MqttProtocol {
     std::function<void(std::unique_ptr<AudioStreamPacket>)> on_incoming_audio_;
     uint64_t channel_generation_ = 0;
     std::atomic<bool> awaiting_hello_{false};
+    // Mirrors main/protocols/mqtt_protocol.h: the extracted SendAudio and
+    // ProcessPending bodies reference it.
+    std::atomic<int64_t> last_media_send_us_{0};
     std::string session_id_ = "test-session";
     std::function<void()> on_audio_channel_closed_ = [this] { ++closes; };
     bool SendText(const std::string&);

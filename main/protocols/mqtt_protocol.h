@@ -76,6 +76,9 @@ private:
     esp_timer_handle_t probe_timer_ = nullptr;
     std::atomic<bool> awaiting_hello_{false};
     std::atomic<bool> hello_valid_{false};
+    // Timestamp of the last successfully sent media frame (relaxed): lets
+    // ProcessPending tolerate a probe timeout while the UDP path is alive.
+    std::atomic<int64_t> last_media_send_us_{0};
 
     void ArmProbeTimer(int64_t due);
     void ReceivePong(const std::shared_ptr<ProbeChannel>& channel, const std::string& data);

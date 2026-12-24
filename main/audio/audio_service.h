@@ -110,6 +110,16 @@ struct DebugStatistics {
     uint32_t encode_count = 0;
     uint32_t playback_count = 0;
     uint32_t encode_drop_count = 0;
+    // Per-phase diagnostics: reset and summarised at every listening-phase
+    // boundary (see LogAndResetSessionStatistics). Incremented from several
+    // tasks without atomics; an occasional lost update is acceptable for
+    // localising where the audio pipeline breaks.
+    uint32_t vad_speech_count = 0;   // VAD rising edges (captured voice segments)
+    uint32_t rx_audio_count = 0;     // server audio frames accepted into the decode queue
+    uint32_t rx_drop_count = 0;      // server audio frames rejected (queue full/stale)
+    uint32_t decode_fail_count = 0;  // Opus decode failures
+    uint32_t send_count = 0;         // frames popped from the send queue for UDP
+    uint32_t send_drop_count = 0;    // frames dropped when the send queue was full
 };
 
 class AudioService {
@@ -218,6 +228,7 @@ private:
     void AudioOutputTask();
     void OpusCodecTask();
     void PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t>&& pcm);
+    void LogAndResetSessionStatistics();
     bool InitializeAudioEngine();
     void SetDecodeSampleRate(int sample_rate, int frame_duration);
     void CheckAndUpdateAudioPowerState();
