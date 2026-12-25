@@ -72,7 +72,8 @@ class RadioResamplerTests(unittest.TestCase):
                 }}
                 resampler.Process(ramp.data(), ramp.size(), &out);
                 const long expected = 24000;
-                assert(std::labs(static_cast<long>(out.size()) - expected) <= 3);
+                const long delta = static_cast<long>(out.size()) - expected;
+                assert(delta >= -3 && delta <= 3);
 
                 // Chunk boundaries must not shift the phase: one call and two
                 // halves produce the same samples.
