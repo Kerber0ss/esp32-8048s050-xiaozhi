@@ -34,6 +34,7 @@
 #include <esp_lvgl_port.h>
 #include <esp_random.h>
 #include <esp_timer.h>
+#include <jpeg_decoder.h>
 #include <lvgl.h>
 #include <material_symbols.h>
 #include <wifi_manager.h>
@@ -60,6 +61,31 @@ extern const uint8_t sunton_avatar_blink_r_rgb565a8[];
 extern const uint32_t sunton_avatar_blink_r_rgb565a8_length;
 extern const uint8_t sunton_avatar_mouth_rgb565a8[];
 extern const uint32_t sunton_avatar_mouth_rgb565a8_length;
+// Whole-face emotion plates (JPEG, decoded to RGB565 once per change).
+extern const uint8_t sunton_emotion_happy_jpg[];
+extern const uint32_t sunton_emotion_happy_jpg_length;
+extern const uint8_t sunton_emotion_angry_jpg[];
+extern const uint32_t sunton_emotion_angry_jpg_length;
+extern const uint8_t sunton_emotion_sad_jpg[];
+extern const uint32_t sunton_emotion_sad_jpg_length;
+extern const uint8_t sunton_emotion_surprised_jpg[];
+extern const uint32_t sunton_emotion_surprised_jpg_length;
+extern const uint8_t sunton_emotion_sleepy_jpg[];
+extern const uint32_t sunton_emotion_sleepy_jpg_length;
+extern const uint8_t sunton_emotion_wink_jpg[];
+extern const uint32_t sunton_emotion_wink_jpg_length;
+extern const uint8_t sunton_emotion_love_jpg[];
+extern const uint32_t sunton_emotion_love_jpg_length;
+extern const uint8_t sunton_emotion_embarrassed_jpg[];
+extern const uint32_t sunton_emotion_embarrassed_jpg_length;
+extern const uint8_t sunton_emotion_thinking_jpg[];
+extern const uint32_t sunton_emotion_thinking_jpg_length;
+extern const uint8_t sunton_emotion_fear_jpg[];
+extern const uint32_t sunton_emotion_fear_jpg_length;
+extern const uint8_t sunton_emotion_laugh_jpg[];
+extern const uint32_t sunton_emotion_laugh_jpg_length;
+extern const uint8_t sunton_emotion_confused_jpg[];
+extern const uint32_t sunton_emotion_confused_jpg_length;
 }
 
 namespace {
@@ -127,6 +153,105 @@ constexpr uint32_t kAvatarBaseBytes = 320u * 320u * 2u;
 constexpr uint32_t kAvatarBlinkLBytes = 80u * 88u * 3u;
 constexpr uint32_t kAvatarBlinkRBytes = 73u * 63u * 3u;
 constexpr uint32_t kAvatarMouthBytes = 94u * 50u * 3u;
+
+// Whole-face emotion plates. The framing matches the base art, so a plate can
+// replace the base image outright; the blink/mouth patches are hidden while
+// one is shown.
+struct EmotionPlate {
+    const char* id;
+    const uint8_t* data;
+    uint32_t size;
+};
+const EmotionPlate kEmotionPlates[] = {
+    {"happy", sunton_emotion_happy_jpg, sunton_emotion_happy_jpg_length},
+    {"angry", sunton_emotion_angry_jpg, sunton_emotion_angry_jpg_length},
+    {"sad", sunton_emotion_sad_jpg, sunton_emotion_sad_jpg_length},
+    {"surprised", sunton_emotion_surprised_jpg, sunton_emotion_surprised_jpg_length},
+    {"sleepy", sunton_emotion_sleepy_jpg, sunton_emotion_sleepy_jpg_length},
+    {"wink", sunton_emotion_wink_jpg, sunton_emotion_wink_jpg_length},
+    {"love", sunton_emotion_love_jpg, sunton_emotion_love_jpg_length},
+    {"embarrassed", sunton_emotion_embarrassed_jpg, sunton_emotion_embarrassed_jpg_length},
+    {"thinking", sunton_emotion_thinking_jpg, sunton_emotion_thinking_jpg_length},
+    {"fear", sunton_emotion_fear_jpg, sunton_emotion_fear_jpg_length},
+    {"laugh", sunton_emotion_laugh_jpg, sunton_emotion_laugh_jpg_length},
+    {"confused", sunton_emotion_confused_jpg, sunton_emotion_confused_jpg_length},
+};
+constexpr uint32_t kLocalEmotionHoldMs = 10000;
+
+// Server emotion names (and common synonyms) mapped to a plate id; "" is the
+// neutral face and nullptr means the plate set does not know the name.
+const char* NormalizeEmotion(const char* name) {
+    static const struct {
+        const char* alias;
+        const char* id;
+    } kAliases[] = {
+        {"happy", "happy"},
+        {"joyful", "happy"},
+        {"laughing", "laugh"},
+        {"laugh", "laugh"},
+        {"funny", "laugh"},
+        {"angry", "angry"},
+        {"sad", "sad"},
+        {"crying", "sad"},
+        {"surprised", "surprised"},
+        {"shocked", "surprised"},
+        {"sleepy", "sleepy"},
+        {"winking", "wink"},
+        {"wink", "wink"},
+        {"loving", "love"},
+        {"kissy", "love"},
+        {"love", "love"},
+        {"embarrassed", "embarrassed"},
+        {"shy", "embarrassed"},
+        {"thinking", "thinking"},
+        {"confused", "confused"},
+        {"fear", "fear"},
+        {"fearful", "fear"},
+        {"scared", "fear"},
+        {"neutral", ""},
+        {"robot_2", ""},
+    };
+    if (name == nullptr) {
+        return nullptr;
+    }
+    for (const auto& alias : kAliases) {
+        if (strcmp(alias.alias, name) == 0) {
+            return alias.id;
+        }
+    }
+    return nullptr;
+}
+
+// Recognised user speech that asks for a face directly. STT text is lowercase
+// Cyrillic on this setup; fragments keep the match tolerant.
+const char* MatchLocalEmotion(const char* text) {
+    static const struct {
+        const char* fragment;
+        const char* id;
+    } kKeywords[] = {
+        {"радост", "happy"},        {"улыбн", "happy"},       {"весел", "happy"},
+        {"злост", "angry"},         {"разозл", "angry"},      {"злит", "angry"},
+        {"груст", "sad"},           {"печал", "sad"},         {"плач", "sad"},
+        {"удив", "surprised"},      {"подмигн", "wink"},      {"спать", "sleepy"},
+        {"усни", "sleepy"},         {"любл", "love"},         {"любов", "love"},
+        {"смущ", "embarrassed"},    {"стесн", "embarrassed"}, {"задум", "thinking"},
+        {"подумай", "thinking"},    {"страш", "fear"},        {"боюсь", "fear"},
+        {"испуг", "fear"},          {"смешн", "laugh"},       {"смех", "laugh"},
+        {"ха-ха", "laugh"},         {"недоум", "confused"},   {"непонятн", "confused"},
+        {"happy", "happy"},         {"angry", "angry"},       {"sad", "sad"},
+        {"surprised", "surprised"}, {"wink", "wink"},         {"love", "love"},
+        {"thinking", "thinking"},   {"laugh", "laugh"},
+    };
+    if (text == nullptr) {
+        return nullptr;
+    }
+    for (const auto& keyword : kKeywords) {
+        if (strstr(text, keyword.fragment) != nullptr) {
+            return keyword.id;
+        }
+    }
+    return nullptr;
+}
 
 struct AvatarPatch {
     int16_t x;
@@ -252,22 +377,56 @@ public:
     }
 
     // The reply is spoken; the reference screen has no subtitle, so the chat
-    // text from the base class is deliberately dropped.
+    // text from the base class is deliberately dropped. The recognised user
+    // text is still inspected for direct face requests ("покажи злость").
     void SetChatMessage(const char* role, const char* content) override {
-        (void)role;
-        (void)content;
+        if (!avatar_active_ || !builtin_avatar_) {
+            return;
+        }
+        if (role == nullptr || strcmp(role, "user") != 0) {
+            return;
+        }
+        DisplayLockGuard lock(this);
+        if (!lock) {
+            return;
+        }
+        const char* id = MatchLocalEmotion(content);
+        if (id != nullptr) {
+            ApplyLocalEmotionLocked(id);
+        }
     }
 
     bool SetEmotion(const char* emotion) override {
-        if (avatar_active_) {
-            // The avatar is the face and renders the idle expression only, so
-            // the emoji widgets stay as they are: no GIF decoding and no timer
-            // for a covered widget. Per the Display::SetEmotion contract, an
-            // emotion the avatar cannot render reports "not displayed".
-            return emotion != nullptr &&
-                   (strcmp(emotion, "neutral") == 0 || strcmp(emotion, "robot_2") == 0);
+        if (!avatar_active_ || !builtin_avatar_) {
+            if (avatar_active_) {
+                // A stored user photo is a still portrait: the neutral face is
+                // the only expression it can show.
+                return emotion != nullptr &&
+                       (strcmp(emotion, "neutral") == 0 || strcmp(emotion, "robot_2") == 0);
+            }
+            return LcdDisplay::SetEmotion(emotion);
         }
-        return LcdDisplay::SetEmotion(emotion);
+        DisplayLockGuard lock(this);
+        if (!lock || emotion == nullptr) {
+            return false;
+        }
+        const char* id = NormalizeEmotion(emotion);
+        if (id == nullptr) {
+            return false;  // the plate set does not know this name
+        }
+        if (id[0] == '\0') {
+            // Neutral requests come from every state change; a just-requested
+            // local face survives them for the hold window.
+            if (local_hold_until_ != 0 &&
+                static_cast<int32_t>(lv_tick_get() - local_hold_until_) < 0) {
+                return true;
+            }
+            local_hold_until_ = 0;
+            ShowNeutralFaceLocked();
+            return true;
+        }
+        local_hold_until_ = 0;
+        return ShowEmotionFaceLocked(id);
     }
 
     // Weather line in the bottom-right corner: small, out of the way of the
@@ -378,6 +537,13 @@ private:
     lv_image_dsc_t avatar_blink_l_dsc_ = {};
     lv_image_dsc_t avatar_blink_r_dsc_ = {};
     lv_image_dsc_t avatar_mouth_dsc_ = {};
+    // Emotion plates: one decoded RGB565 frame at a time. The buffer lives in
+    // PSRAM; it is read by LVGL while a plate is shown.
+    lv_image_dsc_t emotion_dsc_ = {};
+    uint8_t* emotion_pixels_ = nullptr;
+    std::string emotion_id_;
+    uint32_t local_hold_until_ = 0;
+    bool builtin_avatar_ = false;
     lv_timer_t* avatar_timer_ = nullptr;
     bool avatar_active_ = false;
     // Animation state; only the LVGL task (the timer callback) touches these.
@@ -452,6 +618,7 @@ private:
         lv_image_set_src(base, &avatar_base_dsc_);
         lv_obj_set_pos(base, 0, 0);
         avatar_base_ = base;
+        builtin_avatar_ = false;
         // The image widget does not own the pixel buffer; free it with the widget.
         lv_obj_add_event_cb(base, OnUserAvatarDeleted, LV_EVENT_DELETE, pixels);
         avatar_active_ = true;
@@ -544,6 +711,7 @@ private:
         lv_obj_add_flag(mouth, LV_OBJ_FLAG_HIDDEN);
 
         avatar_base_ = base;
+        builtin_avatar_ = true;
         avatar_blink_l_ = blink_l;
         avatar_blink_r_ = blink_r;
         avatar_mouth_ = mouth;
@@ -564,6 +732,91 @@ private:
             ESP_LOGW(kTag, "Avatar timer allocation failed; showing a static portrait");
         } else {
             ESP_LOGI(kTag, "Built-in avatar enabled (%dx%d)", kAvatarCanvas, kAvatarCanvas);
+        }
+    }
+
+    // ---- emotion plates ----
+
+    static const EmotionPlate* FindPlate(const char* id) {
+        if (id == nullptr || id[0] == '\0') {
+            return nullptr;
+        }
+        for (const auto& plate : kEmotionPlates) {
+            if (strcmp(plate.id, id) == 0) {
+                return &plate;
+            }
+        }
+        return nullptr;
+    }
+
+    // Decodes one plate into PSRAM and shows it in place of the neutral base.
+    // Runs under the display lock; a plate is one JPEG (320x320, ~20-60 ms).
+    bool ShowEmotionFaceLocked(const char* id) {
+        if (!builtin_avatar_ || avatar_base_ == nullptr) {
+            return false;
+        }
+        const EmotionPlate* plate = FindPlate(id);
+        if (plate == nullptr) {
+            return false;
+        }
+        if (emotion_id_ == id) {
+            return true;
+        }
+        if (emotion_pixels_ == nullptr) {
+            emotion_pixels_ = static_cast<uint8_t*>(heap_caps_malloc(
+                kAvatarCanvas * kAvatarCanvas * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        }
+        if (emotion_pixels_ == nullptr) {
+            ESP_LOGW(kTag, "Emotion buffer allocation failed; keeping the neutral face");
+            return false;
+        }
+        esp_jpeg_image_cfg_t config = {};
+        config.indata = const_cast<uint8_t*>(plate->data);
+        config.indata_size = plate->size;
+        config.outbuf = emotion_pixels_;
+        config.outbuf_size = kAvatarCanvas * kAvatarCanvas * 2;
+        config.out_format = JPEG_IMAGE_FORMAT_RGB565;
+        config.out_scale = JPEG_IMAGE_SCALE_0;
+        config.flags.swap_color_bytes = 1;
+        esp_jpeg_image_output_t info = {};
+        if (esp_jpeg_decode(&config, &info) != ESP_OK || info.width != kAvatarCanvas ||
+            info.height != kAvatarCanvas) {
+            ESP_LOGW(kTag, "Emotion '%s' decode failed; keeping the neutral face", id);
+            return false;
+        }
+        FillAvatarDsc(&emotion_dsc_, emotion_pixels_, kAvatarCanvas * kAvatarCanvas * 2,
+                      kAvatarCanvas, kAvatarCanvas, LV_COLOR_FORMAT_RGB565);
+        ESP_LOGI(kTag, "Emotion plate '%s' (%u bytes JPEG)", id,
+                 static_cast<unsigned>(plate->size));
+        emotion_id_ = id;
+        lv_image_set_src(avatar_base_, &emotion_dsc_);
+        // The blink and mouth patches were cut for the neutral art.
+        for (auto* patch : {avatar_blink_l_, avatar_blink_r_, avatar_mouth_}) {
+            if (patch != nullptr) {
+                lv_obj_add_flag(patch, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        blink_end_at_ = 0;
+        mouth_open_ = false;
+        return true;
+    }
+
+    void ShowNeutralFaceLocked() {
+        if (!builtin_avatar_) {
+            return;
+        }
+        if (emotion_id_.empty()) {
+            return;
+        }
+        emotion_id_.clear();
+        if (avatar_base_ != nullptr) {
+            lv_image_set_src(avatar_base_, &avatar_base_dsc_);
+        }
+    }
+
+    void ApplyLocalEmotionLocked(const char* id) {
+        if (ShowEmotionFaceLocked(id)) {
+            local_hold_until_ = lv_tick_get() + kLocalEmotionHoldMs;
         }
     }
 
@@ -1842,6 +2095,11 @@ private:
 
     void TickWidgets() {
         RefreshChromeLocked();
+        if (local_hold_until_ != 0 &&
+            static_cast<int32_t>(lv_tick_get() - local_hold_until_) >= 0) {
+            local_hold_until_ = 0;
+            ShowNeutralFaceLocked();
+        }
         const DeviceState state = Application::GetInstance().GetDeviceState();
         // Only the idle screen needs these widgets. During a conversation or
         // while the Wi-Fi portal is up the NVS reads and card refreshes would
@@ -1882,6 +2140,11 @@ private:
     }
 
     void TickAvatar() {
+        if (!emotion_id_.empty()) {
+            // A still plate owns the face; blinking and the mouth are neutral
+            // animation only.
+            return;
+        }
         const uint32_t now = lv_tick_get();
 
         // Blinking: short lid swaps on a randomised schedule.
