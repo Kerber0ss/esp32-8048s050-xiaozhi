@@ -251,6 +251,13 @@ public:
         ApplyChromeLocked();
     }
 
+    // The reply is spoken; the reference screen has no subtitle, so the chat
+    // text from the base class is deliberately dropped.
+    void SetChatMessage(const char* role, const char* content) override {
+        (void)role;
+        (void)content;
+    }
+
     bool SetEmotion(const char* emotion) override {
         if (avatar_active_) {
             // The avatar is the face and renders the idle expression only, so
@@ -305,7 +312,6 @@ private:
     lv_obj_t* rail_box_ = nullptr;
     lv_obj_t* rail_buttons_[4] = {};
     lv_obj_t* rail_icons_[4] = {};
-    lv_obj_t* rail_captions_[4] = {};
     lv_obj_t* page_chat_ = nullptr;
     lv_obj_t* page_radio_ = nullptr;
     lv_obj_t* page_home_ = nullptr;
@@ -735,9 +741,8 @@ private:
             lv_obj_set_style_text_color(notification_label_, lv_color_hex(kAccentHex), 0);
         }
         if (bottom_bar_ != nullptr) {
-            lv_obj_set_height(bottom_bar_, 34);
-            lv_obj_set_style_bg_color(bottom_bar_, lv_color_hex(kBgHex), 0);
-            lv_obj_set_style_bg_opa(bottom_bar_, LV_OPA_90, 0);
+            // The terminal has no on-screen transcript: the reply is spoken.
+            lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
         }
         if (chat_message_label_ != nullptr) {
             lv_obj_set_style_text_color(chat_message_label_, TextColor(), 0);
@@ -817,7 +822,6 @@ private:
         lv_obj_remove_flag(rail_box_, LV_OBJ_FLAG_SCROLLABLE);
         static const char* kIcons[4] = {MATERIAL_SYMBOLS_ROBOT_2, MATERIAL_SYMBOLS_HEADPHONES,
                                         MATERIAL_SYMBOLS_HOME, MATERIAL_SYMBOLS_SETTINGS};
-        static const char* kCaptions[4] = {"AI", "Радио", "Дом", "Ещё"};
         for (int i = 0; i < 4; ++i) {
             auto* button = lv_obj_create(rail_box_);
             if (button == nullptr) {
@@ -834,11 +838,7 @@ private:
             lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE);
             rail_icons_[i] = MakeLabel(button, kIcons[i], IconFont(), kMutedHex);
             if (rail_icons_[i] != nullptr) {
-                lv_obj_align(rail_icons_[i], LV_ALIGN_TOP_MID, 0, 14);
-            }
-            rail_captions_[i] = MakeLabel(button, kCaptions[i], BodyFont(), kMutedHex);
-            if (rail_captions_[i] != nullptr) {
-                lv_obj_align(rail_captions_[i], LV_ALIGN_BOTTOM_MID, 0, -12);
+                lv_obj_center(rail_icons_[i]);
             }
             lv_obj_set_user_data(button, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
             lv_obj_add_event_cb(button, OnRailClicked, LV_EVENT_CLICKED, this);
@@ -874,9 +874,6 @@ private:
             const uint32_t icon_color = active ? kAccentHex : kMutedHex;
             if (rail_icons_[i] != nullptr) {
                 lv_obj_set_style_text_color(rail_icons_[i], lv_color_hex(icon_color), 0);
-            }
-            if (rail_captions_[i] != nullptr) {
-                lv_obj_set_style_text_color(rail_captions_[i], lv_color_hex(icon_color), 0);
             }
         }
     }
@@ -1207,7 +1204,7 @@ private:
             lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
                                   LV_FLEX_ALIGN_CENTER);
             lv_obj_remove_flag(header, LV_OBJ_FLAG_SCROLLABLE);
-            MakeLabel(header, "Дом", TitleFont(), kTextHex);
+            MakeLabel(header, "ХА", TitleFont(), kTextHex);
             MakeIconButton(header, MATERIAL_SYMBOLS_REFRESH, 40, 40, kPanelAltHex, kAccentHex,
                            OnHaRefresh);
         }

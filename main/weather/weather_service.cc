@@ -29,7 +29,10 @@ constexpr char kGeocodingUrl[] = "https://geocoding-api.open-meteo.com/v1/search
 constexpr char kForecastUrl[] = "https://api.open-meteo.com/v1/forecast";
 constexpr int kHttpTimeoutMs = 8000;
 constexpr size_t kMaxCache = 6;
-constexpr int64_t kRefreshPeriodUs = 30LL * 60 * 1000000;
+constexpr int64_t kRefreshPeriodUs = 60LL * 60 * 1000000;
+// The first refresh waits for the Wi-Fi link, then retries every 10 s until
+// the device is idle (an HTTPS handshake during activation/speech costs audio).
+constexpr int64_t kFirstRefreshDelayUs = 10LL * 1000000;
 
 std::mutex state_mutex;
 Report report;
@@ -225,16 +228,36 @@ void PublishToDisplay(const Report& report) {
     display->SetWeatherText(line);
 }
 
-// The background refresh (30 min + the first one after boot) runs only in
-// idle: an HTTPS handshake while the conversation owns the radio and the
-// internal heap causes audio gaps, and the forecast can wait a minute.
+// The background refresh (once an hour + the first one after the network
+// comes up) runs only in idle: an HTTPS handshake while the conversation owns
+// the radio and the internal heap causes audio gaps. The TLS handshake needs
+// a deep stack, so the work is handed to the main task (Application::Schedule)
+// instead of the small esp_timer task that fired the timer.
+void RefreshInIdle() {
+    Application::GetInstance().Schedule([]() {
+        if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+            return;
+        }
+        std::string error;
+        if (!Refresh(&error)) {
+            ESP_LOGW(kTag, "Background weather refresh failed: %s", error.c_str());
+        }
+    });
+}
+
 void RefreshFromTimer(void* arg) {
     (void)arg;
+    RefreshInIdle();
+}
+
+void FirstRefreshFromTimer(void* arg) {
+    (void)arg;
+    // Still busy with activation or speech: try again in 10 s.
     if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+        esp_timer_start_once(first_refresh_timer, kFirstRefreshDelayUs);
         return;
     }
-    std::string error;
-    Refresh(&error);
+    RefreshInIdle();
 }
 
 }  // namespace
@@ -415,14 +438,14 @@ void Start() {
     // hold the main event loop while activation and MQTT are starting.
     if (HasLocation()) {
         const esp_timer_create_args_t args = {
-            .callback = &RefreshFromTimer,
+            .callback = &FirstRefreshFromTimer,
             .arg = nullptr,
             .dispatch_method = ESP_TIMER_TASK,
             .name = "weather_first",
             .skip_unhandled_events = true,
         };
         if (esp_timer_create(&args, &first_refresh_timer) == ESP_OK) {
-            esp_timer_start_once(first_refresh_timer, 20000 * 1000);
+            esp_timer_start_once(first_refresh_timer, kFirstRefreshDelayUs);
         }
     }
 }
