@@ -30,6 +30,7 @@ class StartupAssetsTests(unittest.TestCase):
             "void Application::CheckAssetsVersion()",
         ))
         platform = r'''
+            #include <algorithm>
             #include <cassert>
             #include <cstdint>
             #include <cstdio>
@@ -51,7 +52,39 @@ class StartupAssetsTests(unittest.TestCase):
                 MAIN_EVENT_NETWORK_CONNECTED,
             };
             enum DeviceState { kDeviceStateStarting, kDeviceStateUpgrading,
-                               kDeviceStateActivating };
+                               kDeviceStateActivating, kDeviceStateIdle };
+            namespace panel {
+            struct RadioStation {
+                std::string id, name, url;
+                bool favorite = false;
+            };
+            class PanelStorage {
+            public:
+                static PanelStorage& GetInstance() {
+                    static PanelStorage storage;
+                    return storage;
+                }
+                std::vector<RadioStation> LoadStations() { return {}; }
+                std::string GenerateStationId(const std::vector<RadioStation>&) const {
+                    return "station";
+                }
+                bool SaveStations(const std::vector<RadioStation>&, std::string*) { return true; }
+                bool ConsumeSeedFlag() { return false; }
+            };
+            inline bool IsValidStationId(const std::string&) { return true; }
+            }  // namespace panel
+            namespace radio {
+            class RadioPlayer {
+            public:
+                static RadioPlayer& GetInstance() {
+                    static RadioPlayer player;
+                    return player;
+                }
+                template <class T>
+                void SetOnStarted(T) {}
+                void Stop() {}
+            };
+            }  // namespace radio
             enum class PowerSaveLevel { PERFORMANCE, LOW_POWER };
             enum class NetworkEvent {
                 Scanning, Connecting, Connected, Disconnected,

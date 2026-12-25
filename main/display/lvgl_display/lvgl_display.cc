@@ -222,8 +222,9 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
             int cur_min = tm_now.tm_hour * 60 + tm_now.tm_min;
             if (update_all || cur_min != last_displayed_clock_min_) {
                 last_displayed_clock_min_ = cur_min;
-                char time_str[16];
-                strftime(time_str, sizeof(time_str), "%H:%M", &tm_now);
+                // Date next to the time, as on the idle reference screen.
+                char time_str[32];
+                strftime(time_str, sizeof(time_str), "%H:%M  %d.%m.%Y", &tm_now);
                 SetStatus(time_str);
             }
         }

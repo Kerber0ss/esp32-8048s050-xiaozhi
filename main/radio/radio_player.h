@@ -1,0 +1,68 @@
+#ifndef RADIO_PLAYER_H
+#define RADIO_PLAYER_H
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+
+#include "panel/panel_storage.h"
+
+namespace radio {
+
+enum class State {
+    kStopped,
+    kConnecting,
+    kPlaying,
+    kError,
+};
+
+struct Status {
+    State state = State::kStopped;
+    std::string station_id;
+    std::string name;
+    std::string url;
+    std::string error;
+    int64_t started_at_ms = 0;  // esp_timer time when the first audio was written
+    int64_t played_ms = 0;      // audio actually written in this session
+};
+
+// Streams an MP3 internet-radio station straight to the speaker: HTTP(S) read,
+// MP3 decode, stereo-to-mono downmix and resample to the codec sample rate.
+// The conversation audio path (Opus/TTS) is untouched, so the caller must stop
+// the radio before the device leaves idle; Application does that on a state
+// change. Only one station plays at a time.
+class RadioPlayer {
+public:
+    static RadioPlayer& GetInstance();
+
+    // Starts the station in a background task. Fails when the URL is not
+    // playable, the device is not idle or the previous task is still stopping.
+    bool Play(const panel::RadioStation& station, std::string* error);
+    void Stop();
+
+    Status GetStatus();
+
+    // Called once per successful start, after the first decoded audio, on the
+    // player task. Used to remember a station found by voice.
+    using StartedCallback = std::function<void(const panel::RadioStation&)>;
+    void SetOnStarted(StartedCallback callback);
+
+private:
+    RadioPlayer() = default;
+
+    void Run(const panel::RadioStation& station);
+    void SetState(State state, const std::string& error = {});
+
+    mutable std::mutex mutex_;
+    Status status_;
+    panel::RadioStation pending_;
+    std::atomic<bool> stop_requested_{false};
+    std::atomic<bool> task_running_{false};
+    StartedCallback on_started_;
+};
+
+}  // namespace radio
+
+#endif  // RADIO_PLAYER_H

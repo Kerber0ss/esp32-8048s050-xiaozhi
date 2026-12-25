@@ -59,7 +59,35 @@
                 "CONFIG_USJ_ENABLE_USB_SERIAL_JTAG=n",
                 "CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n",
                 "CONFIG_SUNTON_VOICE=y",
-                "CONFIG_LV_FONT_MONTSERRAT_48=y"
+                "CONFIG_LV_FONT_MONTSERRAT_48=y",
+                "CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=64",
+                "CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8",
+                "CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=24",
+                "CONFIG_LWIP_UDP_RECVMBOX_SIZE=32"
+            ],
+            "wake_word": "wn9_hiesp,wn9_nihaoxiaozhi_tts,wn9_alexa,wn9_jarvis_tts,wn9_computer_tts,wn9_heywillow_tts,wn9_sophia_tts,wn9_mycroft_tts"
+        },
+        {
+            "name": "esp32-8048s050c-voice-avatar-storage",
+            "sdkconfig_append": [
+                "CONFIG_BOARD_TYPE_SUNTON_ESP32_8048S050C=y",
+                "CONFIG_SPIRAM_MEMTEST=y",
+                "CONFIG_SPIRAM_XIP_FROM_PSRAM=y",
+                "CONFIG_ESP32S3_DATA_CACHE_64KB=y",
+                "CONFIG_ESP_WIFI_IRAM_OPT=y",
+                "CONFIG_ESP_WIFI_RX_IRAM_OPT=y",
+                "CONFIG_LWIP_IRAM_OPTIMIZATION=y",
+                "CONFIG_ESP_CONSOLE_UART_DEFAULT=y",
+                "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y",
+                "CONFIG_USJ_ENABLE_USB_SERIAL_JTAG=n",
+                "CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n",
+                "CONFIG_SUNTON_VOICE=y",
+                "CONFIG_LV_FONT_MONTSERRAT_48=y",
+                "CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=64",
+                "CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8",
+                "CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=24",
+                "CONFIG_LWIP_UDP_RECVMBOX_SIZE=32",
+                "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/16m_sunton_avatar.csv\""
             ],
             "wake_word": "wn9_hiesp,wn9_nihaoxiaozhi_tts,wn9_alexa,wn9_jarvis_tts,wn9_computer_tts,wn9_heywillow_tts,wn9_sophia_tts,wn9_mycroft_tts"
         }

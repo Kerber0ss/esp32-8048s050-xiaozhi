@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Установка прошивки Sunton ESP32-8048S050C</title>
+<style>
+  :root { color-scheme: light dark; --fg: #16202a; --muted: #5a6b7b; --bg: #f6f8fa; --card: #fff; --line: #d7dee6; --accent: #1668c1; --bad: #b3261e; --good: #1c7a3d; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e8edf2; --muted: #9fb0c0; --bg: #10161c; --card: #18212a; --line: #2b3946; --accent: #6aa9f0; --bad: #f2b8b5; --good: #7fd6a0; } }
+  body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--fg); }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 1.5rem; margin: 0 0 8px; }
+  p.lead { color: var(--muted); margin: 0 0 24px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  h2 { font-size: 1.05rem; margin: 0 0 12px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0 0 12px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  button { font: inherit; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.secondary { background: transparent; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  progress { width: 100%; height: 14px; margin-top: 12px; }
+  #log { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; max-height: 240px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin: 12px 0 0; }
+  .warn { color: var(--bad); }
+  .ok { color: var(--good); }
+  code { font-size: .9em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Прошивка Sunton ESP32-8048S050C</h1>
+  <p class="lead">Установка через Web Serial из браузера. Нужен Chrome, Edge или другой браузер с поддержкой Web Serial; страница открывается по HTTPS или с localhost.</p>
+
+  <section>
+    <h2>Образ</h2>
+    <dl>
+      <dt>Плата</dt><dd id="m-board">–</dd>
+      <dt>Вариант</dt><dd id="m-variant">–</dd>
+      <dt>Версия</dt><dd id="m-version">–</dd>
+      <dt>Чип</dt><dd id="m-chip">–</dd>
+    </dl>
+    <noscript><p class="warn">Нужен JavaScript.</p></noscript>
+    <div class="row">
+      <button id="connect">Подключить плату</button>
+      <button id="flash" disabled>Прошить</button>
+    </div>
+    <progress id="progress" value="0" max="100" hidden></progress>
+    <pre id="log"></pre>
+  </section>
+
+  <section>
+    <h2>Что произойдёт</h2>
+    <p>Страница стирает flash платы и записывает полный образ начиная с адреса <code>0x0</code>. Все настройки, привязка и сохранённые данные на плате будут удалены — Wi-Fi и привязку нужно пройти заново.</p>
+    <p>Перед записью проверяются размер файла, SHA-256 из манифеста и модель чипа. На других платах прошивка не начинается.</p>
+  </section>
+</main>
+<script type="module">
+const ESPTOOL_URL = "https://unpkg.com/esptool-js@0.5.4/bundle.js";
+const $ = (id) => document.getElementById(id);
+let transport = null;
+let loader = null;
+let manifest = null;
+let imageBytes = null;
+
+function log(text, cls) {
+  const el = $('log');
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = text;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+}
+
+function setBusy(busy) {
+  $('connect').disabled = busy || loader !== null;
+  $('flash').disabled = busy || loader === null || imageBytes === null;
+}
+
+async function loadManifest() {
+  const response = await fetch('manifest.json', { cache: 'no-store' });
+  if (!response.ok) throw new Error('manifest.json: HTTP ' + response.status);
+  manifest = await response.json();
+  if (manifest.schema_version !== 1) throw new Error('неизвестная схема манифеста');
+  $('m-board').textContent = manifest.board;
+  $('m-variant').textContent = manifest.variant;
+  $('m-version').textContent = manifest.version;
+  $('m-chip').textContent = manifest.chip;
+  log('Манифест загружен: ' + manifest.variant + ' ' + manifest.version);
+}
+
+function byteString(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return out;
+}
+
+async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function downloadImage() {
+  const part = manifest.parts[0];
+  log('Скачиваю ' + part.url + ' (' + Math.round(part.size / 1024) + ' КиБ)…');
+  const response = await fetch(part.url, { cache: 'no-store' });
+  if (!response.ok) throw new Error(part.url + ': HTTP ' + response.status);
+  const buffer = new Uint8Array(await response.arrayBuffer());
+  if (buffer.length !== part.size) throw new Error('размер файла не совпадает с манифестом');
+  const digest = await sha256Hex(buffer);
+  if (digest !== part.sha256) throw new Error('SHA-256 не совпадает с манифестом');
+  log('SHA-256 совпал: ' + digest.slice(0, 16) + '…', 'ok');
+  imageBytes = buffer;
+}
+
+async function connect() {
+  if (!('serial' in navigator)) {
+    log('Браузер не поддерживает Web Serial. Откройте страницу в Chrome или Edge.', 'warn');
+    return;
+  }
+  try {
+    setBusy(true);
+    const { ESPLoader, Transport } = await import(ESPTOOL_URL);
+    const device = await navigator.serial.requestPort();
+    transport = new Transport(device, true);
+    loader = new ESPLoader({
+      transport,
+      baudrate: 460800,
+      terminal: { clean() {}, writeLine: (text) => log(text), write: (text) => log(text) }
+    });
+    const chip = await loader.main();
+    log('Подключено: ' + chip);
+    if (!/ESP32-S3/i.test(chip) || manifest.chip !== 'esp32s3') {
+      throw new Error('это не ESP32-S3; образ не для этой платы');
+    }
+    await downloadImage();
+    log('Готово к прошивке.', 'ok');
+  } catch (e) {
+    log('Ошибка подключения: ' + e.message, 'warn');
+    try { if (transport) await transport.disconnect(); } catch (_) {}
+    transport = null;
+    loader = null;
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function flash() {
+  if (!loader || !imageBytes) return;
+  const part = manifest.parts[0];
+  try {
+    setBusy(true);
+    $('progress').hidden = false;
+    $('progress').value = 0;
+    log('Стираю flash и записываю образ…');
+    await loader.writeFlash({
+      fileArray: [{ data: byteString(imageBytes), address: part.offset }],
+      flashSize: 'keep',
+      flashMode: 'keep',
+      flashFreq: 'keep',
+      eraseAll: true,
+      compress: true,
+      reportProgress: (index, written) => {
+        const percent = Math.min(100, Math.round((written / part.size) * 100));
+        $('progress').value = percent;
+      }
+    });
+    log('Запись завершена. Плата перезагрузится и покажет экран привязки.', 'ok');
+  } catch (e) {
+    log('Ошибка прошивки: ' + e.message, 'warn');
+  } finally {
+    setBusy(false);
+    $('flash').disabled = false;
+  }
+}
+
+$('connect').addEventListener('click', connect);
+$('flash').addEventListener('click', flash);
+loadManifest().catch((e) => log('Ошибка манифеста: ' + e.message, 'warn'));
+</script>
+</body>
+</html>

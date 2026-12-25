@@ -41,7 +41,10 @@
 #define OPUS_FRAME_DURATION_MS 60
 #define MAX_ENCODE_TASKS_IN_QUEUE 2
 #define MAX_PLAYBACK_TASKS_IN_QUEUE 2
-#define MAX_DECODE_PACKETS_IN_QUEUE (1200 / OPUS_FRAME_DURATION_MS)
+// Ponytail: 1.8 s of Opus packets absorbs the server's TTS bursts. Deeper
+// queues (2.4 s decode + 4 playback tasks) starved the internal heap and the
+// Wi-Fi TX pbufs failed with errno=12, so this stays close to upstream.
+#define MAX_DECODE_PACKETS_IN_QUEUE (1800 / OPUS_FRAME_DURATION_MS)
 #define MAX_SEND_PACKETS_IN_QUEUE (2400 / OPUS_FRAME_DURATION_MS)
 #define AUDIO_TESTING_MAX_DURATION_MS 10000
 #define MAX_TIMESTAMPS_IN_QUEUE 3
