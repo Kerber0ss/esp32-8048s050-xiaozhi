@@ -253,6 +253,52 @@ const char* MatchLocalEmotion(const char* text) {
     return nullptr;
 }
 
+// Fallback for replies that arrive without a server emotion: a small set of
+// tone markers is enough to pick a face, and the first match wins. The server
+// emotion, when present, always wins over this.
+const char* MatchReplyEmotion(const char* text) {
+    static const struct {
+        const char* fragment;
+        const char* id;
+    } kReplyKeywords[] = {
+        {"к сожалению", "sad"},
+        {"груст", "sad"},
+        {"печаль", "sad"},
+        {"прости", "sad"},
+        {"ха-ха", "laugh"},
+        {"смешн", "laugh"},
+        {"отличн", "happy"},
+        {"здорово", "happy"},
+        {"прекрасн", "happy"},
+        {"рад ", "happy"},
+        {"класс", "happy"},
+        {"недопуст", "angry"},
+        {"возмут", "angry"},
+        {"опасн", "fear"},
+        {"страшн", "fear"},
+        {"невероятн", "surprised"},
+        {"вот это", "surprised"},
+        {"серьезно", "surprised"},
+        {"давай подума", "thinking"},
+        {"хм,", "thinking"},
+        {"интересн", "thinking"},
+        {"любл", "love"},
+        {"обожа", "love"},
+        {"непонятн", "confused"},
+        {"затрудня", "confused"},
+        {"не понял", "confused"},
+    };
+    if (text == nullptr) {
+        return nullptr;
+    }
+    for (const auto& keyword : kReplyKeywords) {
+        if (strstr(text, keyword.fragment) != nullptr) {
+            return keyword.id;
+        }
+    }
+    return nullptr;
+}
+
 struct AvatarPatch {
     int16_t x;
     int16_t y;
@@ -383,16 +429,28 @@ public:
         if (!avatar_active_ || !builtin_avatar_) {
             return;
         }
-        if (role == nullptr || strcmp(role, "user") != 0) {
+        if (role == nullptr) {
             return;
         }
         DisplayLockGuard lock(this);
         if (!lock) {
             return;
         }
-        const char* id = MatchLocalEmotion(content);
-        if (id != nullptr) {
-            ApplyLocalEmotionLocked(id);
+        if (strcmp(role, "user") == 0) {
+            reply_emotion_set_ = false;
+            const char* id = MatchLocalEmotion(content);
+            if (id != nullptr) {
+                ApplyLocalEmotionLocked(id);
+            }
+            return;
+        }
+        if (strcmp(role, "assistant") == 0 && !reply_emotion_set_ && local_hold_until_ == 0 &&
+            emotion_id_.empty()) {
+            const char* id = MatchReplyEmotion(content);
+            if (id != nullptr) {
+                reply_emotion_set_ = true;
+                RequestEmotionLocked(id);
+            }
         }
     }
 
@@ -422,10 +480,12 @@ public:
                 return true;
             }
             local_hold_until_ = 0;
+            reply_emotion_set_ = false;
             RequestEmotionLocked("");
             return true;
         }
         local_hold_until_ = 0;
+        reply_emotion_set_ = true;
         if (emotion_id_ == id) {
             return true;
         }
@@ -548,6 +608,7 @@ private:
     std::string emotion_id_;
     std::string requested_emotion_;
     bool emotion_async_scheduled_ = false;
+    bool reply_emotion_set_ = false;
     uint32_t local_hold_until_ = 0;
     bool builtin_avatar_ = false;
     lv_timer_t* avatar_timer_ = nullptr;
