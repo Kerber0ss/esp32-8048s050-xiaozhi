@@ -422,11 +422,15 @@ public:
                 return true;
             }
             local_hold_until_ = 0;
-            ShowNeutralFaceLocked();
+            RequestEmotionLocked("");
             return true;
         }
         local_hold_until_ = 0;
-        return ShowEmotionFaceLocked(id);
+        if (emotion_id_ == id) {
+            return true;
+        }
+        RequestEmotionLocked(id);
+        return true;
     }
 
     // Weather line in the bottom-right corner: small, out of the way of the
@@ -542,6 +546,8 @@ private:
     lv_image_dsc_t emotion_dsc_ = {};
     uint8_t* emotion_pixels_ = nullptr;
     std::string emotion_id_;
+    std::string requested_emotion_;
+    bool emotion_async_scheduled_ = false;
     uint32_t local_hold_until_ = 0;
     bool builtin_avatar_ = false;
     lv_timer_t* avatar_timer_ = nullptr;
@@ -777,7 +783,10 @@ private:
         config.outbuf_size = kAvatarCanvas * kAvatarCanvas * 2;
         config.out_format = JPEG_IMAGE_FORMAT_RGB565;
         config.out_scale = JPEG_IMAGE_SCALE_0;
-        config.flags.swap_color_bytes = 1;
+        // The ROM TJPGD path emits RGB888 and the wrapper packs RGB565 in
+        // native little-endian order when this flag is clear; LVGL reads the
+        // plane as LV_COLOR_FORMAT_RGB565, so a swap would garble the colours.
+        config.flags.swap_color_bytes = 0;
         esp_jpeg_image_output_t info = {};
         if (esp_jpeg_decode(&config, &info) != ESP_OK || info.width != kAvatarCanvas ||
             info.height != kAvatarCanvas) {
@@ -814,10 +823,36 @@ private:
         }
     }
 
-    void ApplyLocalEmotionLocked(const char* id) {
-        if (ShowEmotionFaceLocked(id)) {
-            local_hold_until_ = lv_tick_get() + kLocalEmotionHoldMs;
+    // Plate work is deferred to the LVGL task: the JPEG decoder writes the
+    // PSRAM frame with one core's cache while LVGL reads it from the other, so
+    // producing and drawing have to happen on the same task.
+    void RequestEmotionLocked(const char* id) {
+        requested_emotion_ = id != nullptr ? id : "";
+        if (!emotion_async_scheduled_) {
+            emotion_async_scheduled_ = true;
+            lv_async_call(OnEmotionAsync, this);
         }
+    }
+
+    static void OnEmotionAsync(void* user_data) {
+        static_cast<SuntonLcdDisplay*>(user_data)->ApplyRequestedEmotionLocked();
+    }
+
+    void ApplyRequestedEmotionLocked() {
+        emotion_async_scheduled_ = false;
+        const std::string id = requested_emotion_;
+        if (id.empty()) {
+            ShowNeutralFaceLocked();
+            return;
+        }
+        if (!ShowEmotionFaceLocked(id.c_str())) {
+            ShowNeutralFaceLocked();
+        }
+    }
+
+    void ApplyLocalEmotionLocked(const char* id) {
+        RequestEmotionLocked(id);
+        local_hold_until_ = lv_tick_get() + kLocalEmotionHoldMs;
     }
 
     // ---- idle screen: left rail of pages ----
