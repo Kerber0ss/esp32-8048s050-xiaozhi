@@ -1,0 +1,22 @@
+{
+ "name": "sunton-emotions-v1",
+ "canvas": [
+  320,
+  320
+ ],
+ "format": "JPEG q88 RGB565 decode on device (esp_jpeg), same framing as base.png",
+ "emotions": [
+  "happy",
+  "angry",
+  "sad",
+  "surprised",
+  "sleepy",
+  "wink",
+  "love",
+  "embarrassed",
+  "thinking",
+  "fear",
+  "laugh",
+  "confused"
+ ]
+}

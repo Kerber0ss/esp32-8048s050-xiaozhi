@@ -325,6 +325,18 @@ if(CONFIG_BOARD_TYPE_SUNTON_ESP32_8048S050C AND CONFIG_SUNTON_VOICE)
         "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/sunton_avatar_blink_l.rgb565a8"
         "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/sunton_avatar_blink_r.rgb565a8"
         "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/sunton_avatar_mouth.rgb565a8"
+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_happy.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_angry.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_sad.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_surprised.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_sleepy.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_wink.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_love.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_embarrassed.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_thinking.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_fear.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_laugh.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_confused.jpg"
         )
 endif()
 
@@ -337,6 +349,10 @@ endif()
 # on that target and keep other target builds unchanged.
 if(IDF_TARGET STREQUAL "esp32s3")
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA esp_driver_usb_serial_jtag)
+endif()
+# The Sunton voice avatar decodes its emotion JPEGs with esp_jpeg.
+if(CONFIG_BOARD_TYPE_SUNTON_ESP32_8048S050C AND CONFIG_SUNTON_VOICE)
+    list(APPEND MAIN_PRIV_REQUIRES_EXTRA espressif__esp_jpeg)
 endif()
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} ${SUNTON_AVATAR_EMBED_FILES}
