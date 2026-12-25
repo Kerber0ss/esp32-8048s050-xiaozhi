@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace panel {
@@ -19,6 +20,7 @@ namespace {
 constexpr char kTag[] = "PanelStorage";
 constexpr char kNamespaceHa[] = "ha";
 constexpr char kNamespaceWeather[] = "weather";
+constexpr char kNamespaceModules[] = "modules";
 constexpr char kNamespaceRadio[] = "radio";
 constexpr const char* kWeatherSources[] = {"yandex", "open-meteo", "met-no"};
 constexpr size_t kMaxStations = 32;
@@ -223,7 +225,23 @@ WeatherConfig PanelStorage::GetWeather() {
         config.source = value;
     }
     ReadString(handle, "city", config.city);
+    ReadString(handle, "country", config.country);
     ReadString(handle, "status", config.status);
+    std::string latitude;
+    std::string longitude;
+    if (ReadString(handle, "lat", latitude) && ReadString(handle, "lon", longitude)) {
+        char* end = nullptr;
+        const double lat = std::strtod(latitude.c_str(), &end);
+        const bool lat_ok = end != latitude.c_str() && *end == '\0' && lat >= -90 && lat <= 90;
+        end = nullptr;
+        const double lon = std::strtod(longitude.c_str(), &end);
+        const bool lon_ok = end != longitude.c_str() && *end == '\0' && lon >= -180 && lon <= 180;
+        if (lat_ok && lon_ok) {
+            config.has_location = true;
+            config.latitude = lat;
+            config.longitude = lon;
+        }
+    }
     ReadString(handle, "key", value);
     config.has_key = !value.empty();
     int32_t updated_at = 0;
@@ -299,6 +317,57 @@ bool PanelStorage::SaveWeather(const std::optional<std::string>& source,
     return ok;
 }
 
+bool PanelStorage::SaveWeatherLocation(double latitude, double longitude, const std::string& city,
+                                       const std::string& country, std::string* error) {
+    if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+        if (error != nullptr) {
+            *error = "некорректные координаты";
+        }
+        return false;
+    }
+    if (!IsValidText(city, 64, false, error)) {
+        if (error != nullptr) {
+            *error = "город: " + *error;
+        }
+        return false;
+    }
+    if (!country.empty() && !IsValidText(country, 64, true, error)) {
+        if (error != nullptr) {
+            *error = "страна: " + *error;
+        }
+        return false;
+    }
+    char latitude_text[16];
+    char longitude_text[16];
+    snprintf(latitude_text, sizeof(latitude_text), "%.5f", latitude);
+    snprintf(longitude_text, sizeof(longitude_text), "%.5f", longitude);
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNamespaceWeather, NVS_READWRITE, &handle) != ESP_OK) {
+        if (error != nullptr) {
+            *error = "не удалось открыть настройки погоды";
+        }
+        return false;
+    }
+    bool ok = SetString(handle, "city", city, error);
+    if (ok) {
+        ok = country.empty() ? EraseKey(handle, "country")
+                             : SetString(handle, "country", country, error);
+    }
+    if (ok) {
+        ok = SetString(handle, "lat", latitude_text, error);
+    }
+    if (ok) {
+        ok = SetString(handle, "lon", longitude_text, error);
+    }
+    if (ok) {
+        ok = Commit(handle, error);
+    }
+    nvs_close(handle);
+    return ok;
+}
+
 bool PanelStorage::SetWeatherStatus(const std::string& status, int64_t updated_at) {
     std::lock_guard<std::mutex> lock(mutex_);
     nvs_handle_t handle = 0;
@@ -314,6 +383,79 @@ bool PanelStorage::SetWeatherStatus(const std::string& status, int64_t updated_a
     }
     nvs_close(handle);
     return ok;
+}
+
+ModuleFlags PanelStorage::GetModules() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ModuleFlags flags;
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNamespaceModules, NVS_READONLY, &handle) != ESP_OK) {
+        return flags;
+    }
+    struct {
+        const char* key;
+        bool* target;
+    } kSwitches[] = {
+        {"radio", &flags.radio},          {"weather", &flags.weather},
+        {"ha", &flags.home_assistant},    {"w_weather", &flags.weather_widget},
+        {"w_radio", &flags.radio_widget},
+    };
+    uint8_t value = 1;
+    for (const auto& entry : kSwitches) {
+        if (nvs_get_u8(handle, entry.key, &value) == ESP_OK) {
+            *entry.target = value != 0;
+        }
+    }
+    nvs_close(handle);
+    return flags;
+}
+
+bool PanelStorage::SaveModules(const ModuleFlags& flags, std::string* error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    nvs_handle_t handle = 0;
+    esp_err_t err = nvs_open(kNamespaceModules, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        if (error != nullptr) {
+            *error = "не удалось открыть настройки модулей";
+        }
+        return false;
+    }
+    struct {
+        const char* key;
+        bool value;
+    } kSwitches[] = {
+        {"radio", flags.radio},          {"weather", flags.weather},
+        {"ha", flags.home_assistant},    {"w_weather", flags.weather_widget},
+        {"w_radio", flags.radio_widget},
+    };
+    bool ok = true;
+    for (const auto& entry : kSwitches) {
+        if (!ok) {
+            break;
+        }
+        ok = nvs_set_u8(handle, entry.key, entry.value ? 1 : 0) == ESP_OK;
+    }
+    if (ok) {
+        ok = Commit(handle, error);
+    }
+    nvs_close(handle);
+    return ok;
+}
+
+bool PanelStorage::ConsumeSeedFlag() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNamespaceModules, NVS_READWRITE, &handle) != ESP_OK) {
+        return false;
+    }
+    uint8_t seeded = 0;
+    const bool already = nvs_get_u8(handle, "seeded", &seeded) == ESP_OK && seeded != 0;
+    if (!already) {
+        nvs_set_u8(handle, "seeded", 1);
+        Commit(handle, nullptr);
+    }
+    nvs_close(handle);
+    return !already;
 }
 
 std::vector<RadioStation> PanelStorage::LoadStations() {

@@ -22,7 +22,11 @@
 #include "display.h"
 #include "lvgl_image.h"
 #include "lvgl_theme.h"
+#include "panel/panel_storage.h"
+#include "radio/radio_player.h"
+#include "radio/radio_search.h"
 #include "settings.h"
+#include "weather/weather_service.h"
 
 #define TAG "MCP"
 
@@ -129,6 +133,209 @@ void McpServer::AddCommonTools() {
                 });
     }
 #endif
+
+    // Voice way out of a conversation: the model calls this when the user says
+    // "stop", "enough", "don't listen" or similar. A tap on the screen does the
+    // same; there is no barge-in while the answer is playing (AEC is off).
+    AddTool("self.listen.stop",
+            "Stop listening and end the conversation on the device. Call it when the user "
+            "asks to stop, to be quiet, not to listen anymore, or to end the conversation.",
+            PropertyList(), [](const PropertyList& properties) -> ReturnValue {
+                Application::GetInstance().Schedule([]() {
+                    auto& app = Application::GetInstance();
+                    if (app.GetDeviceState() == kDeviceStateSpeaking) {
+                        app.AbortSpeaking(kAbortReasonNone);
+                    }
+                    app.StopListening();
+                });
+                return true;
+            });
+
+    // Internet radio. The catalog lives on the device, so the same station ids
+    // survive a server change; playback stops when the user starts talking.
+    AddTool("self.radio.search",
+            "Search internet radio stations by name. Looks at the saved catalog first, then "
+            "Radio Browser. Use the returned id with self.radio.play.",
+            PropertyList({Property("query", kPropertyTypeString),
+                          Property("limit", kPropertyTypeInteger, 5, 1, 10)}),
+            [](const PropertyList& properties) -> ReturnValue {
+                std::vector<radio::Candidate> results;
+                std::string error;
+                if (!radio::Search(properties["query"].value<std::string>(),
+                                   properties["limit"].value<int>(), &results, &error)) {
+                    return std::string(error);
+                }
+                cJSON* json = cJSON_CreateArray();
+                if (json == nullptr) {
+                    return std::string("Out of memory");
+                }
+                for (const auto& candidate : results) {
+                    cJSON* entry = cJSON_CreateObject();
+                    if (entry == nullptr) {
+                        break;
+                    }
+                    cJSON_AddStringToObject(entry, "id", candidate.id.c_str());
+                    cJSON_AddStringToObject(entry, "name", candidate.name.c_str());
+                    cJSON_AddStringToObject(entry, "url", candidate.url.c_str());
+                    cJSON_AddBoolToObject(entry, "saved", candidate.local);
+                    if (!candidate.detail.empty()) {
+                        cJSON_AddStringToObject(entry, "detail", candidate.detail.c_str());
+                    }
+                    cJSON_AddItemToArray(json, entry);
+                }
+                return json;
+            });
+
+    AddTool(
+        "self.radio.play",
+        "Start an internet radio station by the id from self.radio.search or the saved "
+        "catalog. It plays until the user talks to the device.",
+        PropertyList({Property("id", kPropertyTypeString)}),
+        [](const PropertyList& properties) -> ToolResult {
+            panel::RadioStation station;
+            std::string error;
+            if (!radio::ResolveCandidate(properties["id"].value<std::string>(), &station, &error)) {
+                return std::unexpected(error);
+            }
+            if (!radio::RadioPlayer::GetInstance().Play(station, &error)) {
+                return std::unexpected(error);
+            }
+            cJSON* json = cJSON_CreateObject();
+            if (json == nullptr) {
+                return std::unexpected("Out of memory");
+            }
+            cJSON_AddBoolToObject(json, "ok", true);
+            cJSON_AddStringToObject(json, "state", "connecting");
+            cJSON_AddStringToObject(json, "name", station.name.c_str());
+            return json;
+        });
+
+    AddTool("self.radio.stop", "Stop internet radio playback.", PropertyList(),
+            [](const PropertyList& properties) -> ReturnValue {
+                radio::RadioPlayer::GetInstance().Stop();
+                return true;
+            });
+
+    AddTool("self.radio.add_favorite",
+            "Mark the currently playing station, or the station by id, as a favorite.",
+            PropertyList({Property("id", kPropertyTypeString, std::string())}),
+            [](const PropertyList& properties) -> ToolResult {
+                std::string id = properties["id"].value<std::string>();
+                if (id.empty()) {
+                    id = radio::RadioPlayer::GetInstance().GetStatus().station_id;
+                }
+                if (id.empty()) {
+                    return std::unexpected("No station is playing");
+                }
+                auto& storage = panel::PanelStorage::GetInstance();
+                auto stations = storage.LoadStations();
+                auto it = std::find_if(
+                    stations.begin(), stations.end(),
+                    [&id](const panel::RadioStation& station) { return station.id == id; });
+                if (it == stations.end()) {
+                    return std::unexpected("Station is not in the saved catalog");
+                }
+                it->favorite = true;
+                std::string error;
+                if (!storage.SaveStations(stations, &error)) {
+                    return std::unexpected(error);
+                }
+                cJSON* json = cJSON_CreateObject();
+                if (json == nullptr) {
+                    return std::unexpected("Out of memory");
+                }
+                cJSON_AddBoolToObject(json, "ok", true);
+                cJSON_AddStringToObject(json, "name", it->name.c_str());
+                return json;
+            });
+
+    // Weather. The chosen city lives on the device; a one-off query about
+    // another city must not move the default.
+    AddTool(
+        "self.weather.search", "Find a city by name for the weather tool. Returns candidate ids.",
+        PropertyList({Property("query", kPropertyTypeString)}),
+        [](const PropertyList& properties) -> ReturnValue {
+            std::vector<weather::City> cities;
+            std::string error;
+            if (!weather::SearchCity(properties["query"].value<std::string>(), &cities, &error)) {
+                return std::string(error);
+            }
+            cJSON* json = cJSON_CreateArray();
+            if (json == nullptr) {
+                return std::string("Out of memory");
+            }
+            for (const auto& city : cities) {
+                cJSON* entry = cJSON_CreateObject();
+                if (entry == nullptr) {
+                    break;
+                }
+                cJSON_AddStringToObject(entry, "id", city.id.c_str());
+                cJSON_AddStringToObject(entry, "label", city.label().c_str());
+                cJSON_AddStringToObject(entry, "name", city.name.c_str());
+                cJSON_AddStringToObject(entry, "country", city.country.c_str());
+                cJSON_AddStringToObject(entry, "region", city.region.c_str());
+                cJSON_AddItemToArray(json, entry);
+            }
+            return json;
+        });
+
+    AddTool("self.weather.set_city",
+            "Set the device default weather city by the id from self.weather.search.",
+            PropertyList({Property("id", kPropertyTypeString)}),
+            [](const PropertyList& properties) -> ToolResult {
+                weather::City city;
+                std::string error;
+                if (!weather::ResolveCity(properties["id"].value<std::string>(), &city, &error)) {
+                    return std::unexpected(error);
+                }
+                if (!weather::UseCity(city, &error)) {
+                    return std::unexpected(error);
+                }
+                cJSON* json = cJSON_CreateObject();
+                if (json == nullptr) {
+                    return std::unexpected("Out of memory");
+                }
+                cJSON_AddBoolToObject(json, "ok", true);
+                cJSON_AddStringToObject(json, "city", city.label().c_str());
+                return json;
+            });
+
+    AddTool("self.weather.get",
+            "Get the current weather and today's range. Without a city it uses the saved "
+            "default city; a city given here is a one-off query and does not change the "
+            "default. When the user names their home city for the first time, find it with "
+            "self.weather.search and save it with self.weather.set_city once.",
+            PropertyList({Property("city", kPropertyTypeString, std::string())}),
+            [](const PropertyList& properties) -> ToolResult {
+                std::string error;
+                weather::Report report;
+                weather::Report* result = &report;
+                const std::string city = properties["city"].value<std::string>();
+                if (city.empty()) {
+                    if (!weather::HasLocation()) {
+                        return std::unexpected("No weather city is set");
+                    }
+                    if (!weather::Refresh(&error)) {
+                        return std::unexpected(error);
+                    }
+                    report = weather::GetReport();
+                } else if (!weather::ForecastFor(city, result, &error)) {
+                    return std::unexpected(error);
+                }
+                if (!report.valid) {
+                    return std::unexpected("No forecast available");
+                }
+                cJSON* json = cJSON_CreateObject();
+                if (json == nullptr) {
+                    return std::unexpected("Out of memory");
+                }
+                cJSON_AddStringToObject(json, "city", report.city.c_str());
+                cJSON_AddNumberToObject(json, "temperature", report.temperature);
+                cJSON_AddNumberToObject(json, "minimum", report.minimum);
+                cJSON_AddNumberToObject(json, "maximum", report.maximum);
+                cJSON_AddStringToObject(json, "description", report.description.c_str());
+                return json;
+            });
 
     // Restore the original tools list to the end of the tools list
     tools_.insert(tools_.end(), std::make_move_iterator(original_tools.begin()),

@@ -73,6 +73,17 @@ button.btn:disabled{opacity:.5;cursor:default}
         <select id="theme"><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
       </label>
     </div>
+    <div class="row" style="margin-top:10px">
+      <label style="flex-direction:row;align-items:center"><input id="mod-radio" type="checkbox"> Радио</label>
+      <label style="flex-direction:row;align-items:center"><input id="mod-weather" type="checkbox"> Погода</label>
+      <label style="flex-direction:row;align-items:center"><input id="mod-ha" type="checkbox"> Home Assistant</label>
+    </div>
+    <p class="hint">Выключенный модуль отвечает ошибкой на свои API и голосовые команды; станции, токены и город при этом сохраняются. Wake word включается отдельным переключателем ниже.</p>
+    <div class="row" style="margin-top:10px">
+      <label style="flex-direction:row;align-items:center"><input id="w-weather" type="checkbox"> Погода сверху</label>
+      <label style="flex-direction:row;align-items:center"><input id="w-radio" type="checkbox"> Станции справа</label>
+    </div>
+    <p class="hint">Виджеты экрана ожидания: строка погоды сверху рядом с часами и постраничные плитки станций справа (избранное первым, касание запускает, стрелки листают страницы). Применяются без перезагрузки.</p>
     <p class="hint">Изменения применяются сразу и сохраняются в NVS. Тема применяется к экрану устройства.</p>
   </div>
   <div class="card">
@@ -109,6 +120,19 @@ button.btn:disabled{opacity:.5;cursor:default}
     </div>
   </div>
   <div class="card">
+    <h2>Аватар</h2>
+    <p class="hint" id="avatar-info">Загрузка…</p>
+    <div id="avatar-controls">
+      <div class="row">
+        <label class="btn secondary" style="flex-direction:row;cursor:pointer">Выбрать фото<input id="avatar-file" type="file" accept="image/*" hidden></label>
+        <button id="avatar-upload" class="btn" disabled>Загрузить на плату</button>
+        <button id="avatar-clear" class="btn danger">Встроенный аватар</button>
+      </div>
+      <p class="hint" id="avatar-status"></p>
+      <p class="hint">Фото обрезается по центру до 320×320 и переводится в RGB565 прямо в браузере; плата хранит готовые пиксели в разделе avatar_data. Смена применяется после перезагрузки платы. Свой аватар статичный — моргание и артикуляция остаются у встроенного.</p>
+    </div>
+  </div>
+  <div class="card">
     <h2>Состояние</h2>
     <div class="grid">
       <div>
@@ -133,10 +157,13 @@ button.btn:disabled{opacity:.5;cursor:default}
   <div class="card">
     <div class="row between">
       <div><h2 style="margin:0">Питание</h2><p class="hint">Перезагрузка прервёт текущий разговор.</p></div>
-      <button id="reboot" class="btn danger">Перезагрузить</button>
+      <div class="row">
+        <button id="reboot" class="btn danger">Перезагрузить</button>
+        <button id="wifi-reset" class="btn secondary">Сменить Wi-Fi</button>
+      </div>
     </div>
   </div>
-  <p class="hint">Аватар и остальные элементы интерфейса появятся в следующих этапах; управление агентом/голосом — в консоли xiaozhi.me.</p>
+  <p class="hint">Темы и переключатели модулей появятся в следующих этапах; управление агентом/голосом — в консоли xiaozhi.me.</p>
 </section>
 
 <section id="tab-ha" class="tab">
@@ -165,8 +192,21 @@ button.btn:disabled{opacity:.5;cursor:default}
         <label class="btn secondary" style="flex-direction:row;cursor:pointer">Импорт<input id="radio-import-file" type="file" accept="application/json,.json" hidden></label>
       </div>
     </div>
+    <div class="row between" style="margin-bottom:10px">
+      <p class="hint" id="radio-playback" style="margin:0">Ничего не играет.</p>
+      <button id="radio-stop" class="btn secondary">Остановить</button>
+    </div>
     <div id="radio-list"><p class="hint">Загрузка…</p></div>
     <p class="hint" id="radio-status"></p>
+  </div>
+  <div class="card">
+    <h2>Найти станции</h2>
+    <div class="row">
+      <label style="flex:1">Название или страна<input id="radio-search-input" maxlength="64" placeholder="например, радио рокс украина" autocomplete="off"></label>
+      <button id="radio-search" class="btn secondary">Найти</button>
+    </div>
+    <div id="radio-search-results"></div>
+    <p class="hint" id="radio-search-status"></p>
   </div>
   <div class="card">
     <h2 id="radio-form-title">Добавить станцию</h2>
@@ -203,9 +243,17 @@ button.btn:disabled{opacity:.5;cursor:default}
     <div class="row" style="margin-top:12px">
       <button id="weather-save" class="btn">Сохранить</button>
       <button id="weather-clear" class="btn secondary">Удалить ключ</button>
+      <button id="weather-refresh" class="btn secondary">Обновить прогноз</button>
     </div>
     <p class="hint" id="weather-status"></p>
-    <p class="hint">Ключ не возвращается в API и не попадает в логи. Прогноз и виджет появятся в этапе 7.</p>
+    <h2 style="margin-top:16px">Поиск города</h2>
+    <div class="row">
+      <label style="flex:1">Название<input id="weather-search-input" maxlength="64" autocomplete="off" placeholder="например, Киев"></label>
+      <button id="weather-search" class="btn secondary">Найти</button>
+    </div>
+    <div id="weather-cities"><p class="hint">Введите название города и нажмите «Найти».</p></div>
+    <p class="hint" id="weather-search-status"></p>
+    <p class="hint">Ключ не возвращается в API и не попадает в логи. Open-Meteo работает без ключа; MET Norway и Яндекс пока не поддерживаются. Выбор города сохраняется в NVS; разовый голосовой запрос о другом городе не меняет город по умолчанию.</p>
   </div>
 </section>
 </main>
@@ -288,6 +336,13 @@ async function loadStatus() {
     if (document.activeElement !== $('theme')) {
       $('theme').value = s.screen.theme || 'light';
     }
+    if (s.modules) {
+      if (document.activeElement !== $('mod-radio')) $('mod-radio').checked = !!s.modules.radio;
+      if (document.activeElement !== $('mod-weather')) $('mod-weather').checked = !!s.modules.weather;
+      if (document.activeElement !== $('mod-ha')) $('mod-ha').checked = !!s.modules.home_assistant;
+      if (document.activeElement !== $('w-weather')) $('w-weather').checked = !!s.modules.weather_widget;
+      if (document.activeElement !== $('w-radio')) $('w-radio').checked = !!s.modules.radio_widget;
+    }
     if (s.clock) {
       if (document.activeElement !== $('tz')) $('tz').value = s.clock.timezone || 'UTC';
       $('tz-status').textContent = s.clock.time_set
@@ -315,12 +370,40 @@ async function applySetting(patch) {
   }
 }
 
+async function applyModule(patch) {
+  try {
+    await api('PUT', '/api/v1/settings', patch);
+    showToast('Сохранено');
+    loadStatus();
+  } catch (e) {
+    showToast(e.message, true);
+    loadStatus();
+  }
+}
+
+$('mod-radio').addEventListener('change', () => applyModule({ radio_enabled: $('mod-radio').checked }));
+$('mod-weather').addEventListener('change', () => applyModule({ weather_enabled: $('mod-weather').checked }));
+$('mod-ha').addEventListener('change', () => applyModule({ ha_enabled: $('mod-ha').checked }));
+$('w-weather').addEventListener('change', () => applyModule({ weather_widget: $('w-weather').checked }));
+$('w-radio').addEventListener('change', () => applyModule({ radio_widget: $('w-radio').checked }));
+
 $('volume').addEventListener('input', () => { $('volume-val').textContent = $('volume').value + '%'; });
 $('brightness').addEventListener('input', () => { $('brightness-val').textContent = $('brightness').value + '%'; });
 $('volume').addEventListener('change', () => applySetting({ volume: Number($('volume').value) }));
 $('brightness').addEventListener('change', () => applySetting({ brightness: Number($('brightness').value) }));
 $('theme').addEventListener('change', () => applySetting({ theme: $('theme').value }));
 $('tz').addEventListener('change', () => applySetting({ timezone: $('tz').value }));
+$('wifi-reset').addEventListener('click', async () => {
+  if (!confirm('Забыть все сети Wi-Fi и перезагрузиться в режим точки доступа?')) return;
+  try {
+    await api('POST', '/api/v1/wifi/reset');
+    showToast('Wi-Fi сброшен, перезагрузка…');
+  } catch (e) {
+    if (e instanceof TypeError) showToast('Перезагрузка…');
+    else showToast(e.message, true);
+  }
+});
+
 $('reboot').addEventListener('click', async () => {
   if (!confirm('Перезагрузить устройство?')) return;
   try {
@@ -494,6 +577,106 @@ $('ww-test').addEventListener('click', async () => {
   }
 });
 
+const AVATAR_SIZE = 320;
+let avatarPixels = null;
+
+async function loadAvatar() {
+  try {
+    const a = await api('GET', '/api/v1/avatar');
+    $('avatar-controls').style.display = a.supported ? '' : 'none';
+    if (!a.supported) {
+      $('avatar-info').textContent = 'В этой прошивке нет раздела avatar_data; свой аватар недоступен.';
+      return;
+    }
+    $('avatar-info').textContent = a.stored
+      ? ('Свой аватар ' + a.width + '×' + a.height + ', ' + fmtBytes(a.bytes) + '.')
+      : 'Сейчас встроенный анимированный аватар.';
+  } catch (e) {
+    $('avatar-info').textContent = 'Ошибка загрузки: ' + e.message;
+  }
+}
+
+function decodeImage(file) {
+  if (typeof createImageBitmap === 'function') return createImageBitmap(file);
+  // Older Safari has no createImageBitmap; decode through an <img> instead.
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
+    image.onerror = () => { URL.revokeObjectURL(url); reject(new Error('не удалось открыть файл')); };
+    image.src = url;
+  });
+}
+
+$('avatar-file').addEventListener('change', async (event) => {
+  const file = event.target.files[0];
+  avatarPixels = null;
+  $('avatar-upload').disabled = true;
+  if (!file) return;
+  $('avatar-status').textContent = 'Готовлю изображение…';
+  try {
+    const bitmap = await decodeImage(file);
+    const canvas = document.createElement('canvas');
+    canvas.width = AVATAR_SIZE;
+    canvas.height = AVATAR_SIZE;
+    const ctx = canvas.getContext('2d');
+    const scale = Math.max(AVATAR_SIZE / bitmap.width, AVATAR_SIZE / bitmap.height);
+    const width = Math.round(bitmap.width * scale);
+    const height = Math.round(bitmap.height * scale);
+    ctx.drawImage(bitmap, Math.round((AVATAR_SIZE - width) / 2), Math.round((AVATAR_SIZE - height) / 2), width, height);
+    const source = ctx.getImageData(0, 0, AVATAR_SIZE, AVATAR_SIZE).data;
+    const out = new Uint8Array(AVATAR_SIZE * AVATAR_SIZE * 2);
+    for (let i = 0, o = 0; i < source.length; i += 4, o += 2) {
+      const value = ((source[i] >> 3) << 11) | ((source[i + 1] >> 2) << 5) | (source[i + 2] >> 3);
+      out[o] = value & 0xff;
+      out[o + 1] = value >> 8;
+    }
+    avatarPixels = out;
+    $('avatar-upload').disabled = false;
+    $('avatar-status').textContent = 'Фото готово: ' + fmtBytes(out.length) + '. Нажмите «Загрузить на плату».';
+  } catch (e) {
+    $('avatar-status').textContent = 'Не удалось прочитать изображение: ' + e.message;
+  } finally {
+    event.target.value = '';
+  }
+});
+
+$('avatar-upload').addEventListener('click', async () => {
+  if (!avatarPixels) return;
+  const btn = $('avatar-upload');
+  btn.disabled = true;
+  $('avatar-status').textContent = 'Загрузка…';
+  try {
+    const response = await fetch('/api/v1/avatar', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Panel-Request': '1', 'Content-Type': 'application/octet-stream' },
+      body: avatarPixels
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) throw new Error((data && data.error) || ('HTTP ' + response.status));
+    $('avatar-status').textContent = 'Сохранено; перезагрузите плату, чтобы фото появилось на экране.';
+    showToast('Аватар сохранён');
+    loadAvatar();
+  } catch (e) {
+    $('avatar-status').textContent = 'Ошибка: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('avatar-clear').addEventListener('click', async () => {
+  if (!confirm('Вернуть встроенный аватар? Фото будет удалено с платы.')) return;
+  try {
+    await api('DELETE', '/api/v1/avatar');
+    avatarPixels = null;
+    $('avatar-upload').disabled = true;
+    $('avatar-status').textContent = 'Сохранено; перезагрузите плату, чтобы вернулся встроенный аватар.';
+    showToast('Фото удалено');
+    loadAvatar();
+  } catch (e) { showToast(e.message, true); }
+});
+
 async function loadHa() {
   try {
     const c = await api('GET', '/api/v1/home-assistant');
@@ -536,6 +719,52 @@ $('ha-test').addEventListener('click', async () => {
 
 let stations = [];
 let editingId = null;
+let playback = { state: 'stopped' };
+
+const playbackNames = {
+  stopped: 'Ничего не играет.',
+  connecting: 'Подключение',
+  playing: 'Играет',
+  error: 'Ошибка'
+};
+
+function playbackActive() {
+  return playback.state === 'playing' || playback.state === 'connecting';
+}
+
+function renderPlayback() {
+  let text = playbackNames[playback.state] || 'Ничего не играет.';
+  if (playbackActive()) {
+    text += ': ' + (playback.name || playback.url || '–');
+  } else if (playback.state === 'error' && playback.error) {
+    text += ': ' + playback.error;
+  }
+  const el = $('radio-playback');
+  if (el) el.textContent = text;
+  const stop = $('radio-stop');
+  if (stop) stop.disabled = !playbackActive();
+  renderStations();
+}
+
+async function loadPlayback() {
+  try {
+    playback = await api('GET', '/api/v1/radio/playback');
+    renderPlayback();
+  } catch (e) {
+    // The radio tab is not the only caller; errors are shown on actions.
+  }
+}
+
+async function startStation(station) {
+  try {
+    playback = await api('POST', '/api/v1/radio/play', { id: station.id });
+    renderPlayback();
+    showToast('Включаю: ' + station.name);
+  } catch (e) {
+    showToast(e.message, true);
+    loadPlayback();
+  }
+}
 
 function renderStations() {
   const list = $('radio-list');
@@ -568,11 +797,17 @@ function renderStations() {
     edit.className = 'btn secondary';
     edit.textContent = 'Изменить';
     edit.addEventListener('click', () => startEdit(station));
+    const play = document.createElement('button');
+    play.className = 'btn secondary';
+    const isCurrent = playbackActive() && playback.station_id === station.id;
+    play.textContent = isCurrent ? 'Играет' : 'Слушать';
+    play.disabled = isCurrent;
+    play.addEventListener('click', () => startStation(station));
     const del = document.createElement('button');
     del.className = 'btn danger';
     del.textContent = 'Удалить';
     del.addEventListener('click', () => deleteStation(station));
-    row.append(fav, info, edit, del);
+    row.append(fav, info, play, edit, del);
     list.appendChild(row);
   }
 }
@@ -659,6 +894,71 @@ async function deleteStation(station) {
   } catch (e) { showToast(e.message, true); }
 }
 
+async function searchStations() {
+  const query = $('radio-search-input').value.trim();
+  const list = $('radio-search-results');
+  if (!query) { showToast('Введите название станции', true); return; }
+  $('radio-search-status').textContent = 'Поиск…';
+  list.textContent = '';
+  try {
+    const data = await api('POST', '/api/v1/radio/search', { query });
+    const found = data.stations || [];
+    $('radio-search-status').textContent = found.length
+      ? 'Выберите станцию: «Слушать» запускает сразу, «Сохранить» добавляет в список.'
+      : 'Ничего не найдено.';
+    for (const station of found) {
+      const row = document.createElement('div');
+      row.className = 'station';
+      const info = document.createElement('div');
+      info.className = 'info';
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = station.name;
+      const detail = document.createElement('div');
+      detail.className = 'url';
+      detail.textContent = (station.detail ? station.detail + ' — ' : '') + station.url;
+      info.append(name, detail);
+      const play = document.createElement('button');
+      play.className = 'btn secondary';
+      play.textContent = 'Слушать';
+      play.addEventListener('click', () => startStation(station));
+      const save = document.createElement('button');
+      save.className = 'btn secondary';
+      save.textContent = station.saved ? 'Сохранена' : 'Сохранить';
+      save.disabled = !!station.saved;
+      save.addEventListener('click', async () => {
+        save.disabled = true;
+        try {
+          await api('POST', '/api/v1/radio/stations', { name: station.name, url: station.url });
+          save.textContent = 'Сохранена';
+          $('radio-search-status').textContent = 'Станция добавлена в список.';
+          loadStations();
+        } catch (e) {
+          showToast(e.message, true);
+          save.disabled = false;
+        }
+      });
+      row.append(info, play, save);
+      list.appendChild(row);
+    }
+  } catch (e) {
+    $('radio-search-status').textContent = 'Ошибка: ' + e.message;
+  }
+}
+
+$('radio-search').addEventListener('click', searchStations);
+$('radio-search-input').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') searchStations();
+});
+
+$('radio-stop').addEventListener('click', async () => {
+  try {
+    playback = await api('POST', '/api/v1/radio/stop');
+    renderPlayback();
+    showToast('Радио остановлено');
+  } catch (e) { showToast(e.message, true); }
+});
+
 $('radio-export').addEventListener('click', async () => {
   try {
     const data = await api('GET', '/api/v1/radio/export');
@@ -697,11 +997,75 @@ async function loadWeather() {
     $('weather-key').value = '';
     $('weather-key-state').textContent = w.has_key ? 'Ключ сохранён на устройстве (не отображается).' : 'Ключ не задан.';
     let status = 'Источник: ' + w.source + ', город: ' + (w.city || 'не выбран');
+    if (w.country) status += ' (' + w.country + ')';
     if (w.status) status += ', статус: ' + w.status;
     if (w.updated_at) status += ', обновлено: ' + new Date(w.updated_at * 1000).toLocaleString();
+    const forecast = w.forecast || {};
+    if (forecast.valid) {
+      status += '. Сейчас ' + Math.round(forecast.temperature) + '°C' +
+        (forecast.description ? ', ' + forecast.description : '') +
+        ', от ' + Math.round(forecast.minimum) + '° до ' + Math.round(forecast.maximum) + '°';
+    } else if (forecast.error) {
+      status += '. Ошибка прогноза: ' + forecast.error;
+    }
     $('weather-status').textContent = status;
   } catch (e) { showToast(e.message, true); }
 }
+
+async function searchCity() {
+  const query = $('weather-search-input').value.trim();
+  const list = $('weather-cities');
+  if (!query) { showToast('Введите название города', true); return; }
+  $('weather-search-status').textContent = 'Поиск…';
+  list.textContent = '';
+  try {
+    const data = await api('POST', '/api/v1/weather/search', { query });
+    const cities = data.cities || [];
+    $('weather-search-status').textContent = cities.length ? 'Выберите город:' : 'Ничего не найдено.';
+    for (const city of cities) {
+      const row = document.createElement('div');
+      row.className = 'row between';
+      const label = document.createElement('span');
+      label.textContent = city.label || city.name;
+      const use = document.createElement('button');
+      use.className = 'btn secondary';
+      use.textContent = 'Сделать основным';
+      use.addEventListener('click', async () => {
+        use.disabled = true;
+        try {
+          await api('POST', '/api/v1/weather/city', { id: city.id });
+          showToast('Город сохранён: ' + (city.label || city.name));
+          $('weather-cities').textContent = '';
+          $('weather-search-status').textContent = '';
+          loadWeather();
+        } catch (e) {
+          showToast(e.message, true);
+          use.disabled = false;
+        }
+      });
+      row.append(label, use);
+      list.appendChild(row);
+    }
+  } catch (e) {
+    $('weather-search-status').textContent = 'Ошибка: ' + e.message;
+  }
+}
+
+$('weather-search').addEventListener('click', searchCity);
+$('weather-search-input').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') searchCity();
+});
+$('weather-refresh').addEventListener('click', async () => {
+  const btn = $('weather-refresh');
+  btn.disabled = true;
+  $('weather-status').textContent = 'Обновление…';
+  try {
+    await api('POST', '/api/v1/weather/refresh');
+    loadWeather();
+  } catch (e) {
+    $('weather-status').textContent = 'Ошибка: ' + e.message;
+  } finally { btn.disabled = false; }
+});
 $('weather-save').addEventListener('click', async () => {
   const body = { source: $('weather-source').value, city: $('weather-city').value.trim() };
   const key = $('weather-key').value;
@@ -727,19 +1091,21 @@ document.querySelectorAll('nav button').forEach((button) => {
     activeTab = button.dataset.tab;
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b === button));
     document.querySelectorAll('.tab').forEach(tab => tab.classList.toggle('active', tab.id === 'tab-' + activeTab));
-    if (activeTab === 'device') { loadStatus(); loadWakeWord(); }
+    if (activeTab === 'device') { loadStatus(); loadWakeWord(); loadAvatar(); }
     if (activeTab === 'ha') loadHa();
-    if (activeTab === 'radio') loadStations();
+    if (activeTab === 'radio') { loadStations(); loadPlayback(); }
     if (activeTab === 'weather') loadWeather();
   });
 });
 
 loadStatus();
 loadWakeWord();
+loadAvatar();
 loadHa();
 loadStations();
 loadWeather();
 setInterval(() => { if (activeTab === 'device' && !document.hidden) loadStatus(); }, 5000);
+setInterval(() => { if (activeTab === 'radio' && !document.hidden) loadPlayback(); }, 3000);
 </script>
 </body>
 </html>

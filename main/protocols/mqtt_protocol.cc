@@ -332,9 +332,10 @@ bool MqttProtocol::OpenAudioChannel() {
         return false;
     }
 
-    // 等待服务器响应
+    // 等待服务器响应 — 20 s: the public server answered in 0.3-3.3 s RTT on this
+    // link, and a 10 s window turned ordinary latency into "wake timeout".
     EventBits_t bits = xEventGroupWaitBits(event_group_handle_, MQTT_PROTOCOL_SERVER_HELLO_EVENT,
-                                           pdTRUE, pdFALSE, pdMS_TO_TICKS(10000));
+                                           pdTRUE, pdFALSE, pdMS_TO_TICKS(20000));
     awaiting_hello_ = false;
     if (!(bits & MQTT_PROTOCOL_SERVER_HELLO_EVENT)) {
         ESP_LOGE(TAG, "Failed to receive server hello");
@@ -821,10 +822,22 @@ void MqttProtocol::ProcessPending() {
             }
         }
         if (!tolerate) {
-            // Already on the main task; report and close directly, without another Schedule.
-            SetError(crypto_error ? Lang::Strings::SERVER_ERROR : Lang::Strings::SERVER_TIMEOUT,
-                     crypto_error ? "udp_probe_auth_error" : "udp_probe_timeout");
-            CloseAudioChannel();
+            // Already on the main task; close directly, without another Schedule.
+            // A silent session (no media for 2 s) ended normally: the server
+            // finished the answer and the probe found nothing to ping back.
+            const auto silence_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now() - last_incoming_time_)
+                                        .count();
+            if (!crypto_error && last_incoming_time_.time_since_epoch().count() != 0 &&
+                silence_ms > 2000) {
+                ESP_LOGI(TAG, "Session ended after %lld ms of silence",
+                         static_cast<long long>(silence_ms));
+                CloseAudioChannel();
+            } else {
+                SetError(crypto_error ? Lang::Strings::SERVER_ERROR : Lang::Strings::SERVER_TIMEOUT,
+                         crypto_error ? "udp_probe_auth_error" : "udp_probe_timeout");
+                CloseAudioChannel();
+            }
         }
     }
 }

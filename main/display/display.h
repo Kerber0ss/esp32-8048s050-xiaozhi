@@ -49,6 +49,8 @@ public:
     // physical refresh has already completed. Callers are free to ignore the result.
     virtual bool SetEmotion(const char* emotion);
     virtual void SetChatMessage(const char* role, const char* content);
+    // Small always-on weather line on the idle screen. An empty string hides it.
+    virtual void SetWeatherText(const std::string& text) { (void)text; }
     // Remove a matching message without clearing newer content, when supported.
     virtual void RemoveChatMessage(const char* role, const char* content) {}
     virtual void ClearChatMessages();

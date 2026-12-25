@@ -9,10 +9,14 @@
 #include "mcp_server.h"
 #include "mqtt_protocol.h"
 #include "panel/panel_server.h"
+#include "panel/panel_storage.h"
+#include "panel/panel_validation.h"
+#include "radio/radio_player.h"
 #include "settings.h"
 #include "system_info.h"
 #include "text_glyph_payload.h"
 #include "wake_word_config.h"
+#include "weather/weather_service.h"
 #include "websocket_protocol.h"
 
 #include <driver/gpio.h>
@@ -131,6 +135,13 @@ void Application::Initialize() {
     state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
         xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
     });
+    // The speaker belongs to the conversation: a wake word, a tap or a network
+    // prompt takes it away from the radio.
+    state_machine_.AddStateChangeListener([](DeviceState old_state, DeviceState new_state) {
+        if (old_state == kDeviceStateIdle && new_state != kDeviceStateIdle) {
+            radio::RadioPlayer::GetInstance().Stop();
+        }
+    });
 
     // Start the clock timer to update the status bar
     esp_timer_start_periodic(clock_timer_handle_, 1000000);
@@ -144,6 +155,56 @@ void Application::Initialize() {
     // quietly: the only sign on this device was an alert at boot and a sad face, which is
     // easy to see and hard to connect to a tool list.
     mcp_server.LogToolInventory();
+
+    // Remember a station found by voice once it really plays. The catalog is
+    // the device's own, so the station is available after a server change and
+    // after a reboot; duplicates by URL are updated instead of added.
+    radio::RadioPlayer::GetInstance().SetOnStarted([](const panel::RadioStation& station) {
+        auto& storage = panel::PanelStorage::GetInstance();
+        auto stations = storage.LoadStations();
+        auto existing = std::find_if(
+            stations.begin(), stations.end(),
+            [&station](const panel::RadioStation& saved) { return saved.url == station.url; });
+        if (existing != stations.end()) {
+            if (existing->name == station.name) {
+                return;
+            }
+            existing->name = station.name;
+        } else {
+            if (stations.size() >= 32) {
+                ESP_LOGW(TAG, "Radio catalog is full; station not saved");
+                return;
+            }
+            panel::RadioStation saved = station;
+            if (!panel::IsValidStationId(saved.id)) {
+                saved.id = storage.GenerateStationId(stations);
+            }
+            saved.favorite = false;
+            stations.push_back(saved);
+        }
+        std::string error;
+        if (!storage.SaveStations(stations, &error)) {
+            ESP_LOGW(TAG, "Radio catalog write failed: %s", error.c_str());
+        }
+    });
+
+    // One starter station, inserted once, so the station widget is not empty on
+    // a fresh board. Deleting it in the panel keeps it deleted.
+    if (panel::PanelStorage::GetInstance().ConsumeSeedFlag()) {
+        auto& storage = panel::PanelStorage::GetInstance();
+        auto stations = storage.LoadStations();
+        if (stations.empty()) {
+            panel::RadioStation seed;
+            seed.name = "Radio ROKS HD";
+            seed.url = "http://online.radioroks.ua/RadioROKS_HD";
+            seed.id = storage.GenerateStationId(stations);
+            stations.push_back(seed);
+            std::string error;
+            if (!storage.SaveStations(stations, &error)) {
+                ESP_LOGW(TAG, "Starter station write failed: %s", error.c_str());
+            }
+        }
+    }
 
     // Set network event callback for UI updates and network state handling
     board.SetNetworkEventCallback([this](NetworkEvent event, const std::string& data) {
@@ -369,6 +430,9 @@ void Application::Run() {
 void Application::HandleNetworkConnectedEvent() {
     ESP_LOGI(TAG, "Network connected");
     device_clock::NetworkConnected();
+    // Weather refresh needs the network too; it also refreshes the saved city
+    // when one was chosen before the reboot.
+    weather::Start();
     panel::PanelServer::GetInstance().Start();
     auto& wifi = WifiManager::GetInstance();
     if (wifi.IsConnected()) {

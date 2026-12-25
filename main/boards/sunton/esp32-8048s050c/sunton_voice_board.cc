@@ -8,14 +8,24 @@
 
 #include "application.h"
 #include "assets/lang_config.h"
+#include "avatar_storage.h"
 #include "backlight.h"
 #include "display/lcd_display.h"
+#include "home_assistant/ha_client.h"
+#include "lvgl_theme.h"
+#include "panel/panel_storage.h"
+#include "radio/radio_player.h"
+#include "weather/weather_service.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <ctime>
 #include <string>
+#include <vector>
 
 #include <driver/i2c_master.h>
+#include <esp_heap_caps.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
@@ -67,6 +77,26 @@ const lv_font_t* PairingCodeFont() {
 }
 
 constexpr int kAvatarCanvas = 320;
+// Idle-screen widgets: station list on the right, now-playing on the left, the
+// forecast line on top. Each one obeys its switch in the local panel.
+// Idle screen: a left rail of pages, a content area next to it. The reference
+// layout: chat page with the avatar and a weather card, a radio page with a
+// player and the station list, a Home Assistant page and a small settings page.
+constexpr int kRailX = 6;
+constexpr int kRailY = 40;
+constexpr int kRailWidth = 84;
+constexpr int kRailButtonHeight = 74;
+constexpr int kRailGap = 8;
+constexpr int kContentX = 98;
+constexpr int kContentY = 40;
+constexpr int kContentHeight = 424;
+constexpr int kWeatherCardWidth = 236;
+constexpr int kRadioPlayerWidth = 424;
+constexpr int kRadioListWidth = 244;
+constexpr int kStationRowHeight = 46;
+constexpr int kStationsPerPage = 6;
+constexpr uint32_t kWidgetsTimerPeriodMs = 1000;
+constexpr uint32_t kStationRefreshTicks = 5;
 constexpr uint32_t kAvatarBaseBytes = 320u * 320u * 2u;
 constexpr uint32_t kAvatarBlinkLBytes = 80u * 88u * 3u;
 constexpr uint32_t kAvatarBlinkRBytes = 73u * 63u * 3u;
@@ -141,6 +171,10 @@ public:
             lv_timer_delete(avatar_timer_);
             avatar_timer_ = nullptr;
         }
+        if (widgets_timer_ != nullptr) {
+            lv_timer_delete(widgets_timer_);
+            widgets_timer_ = nullptr;
+        }
     }
 
     void SetupUI() override {
@@ -168,6 +202,10 @@ public:
         lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_bg_opa(overlay, LV_OPA_TRANSP, 0);
         lv_obj_add_event_cb(overlay, OnScreenClicked, LV_EVENT_CLICKED, nullptr);
+        // Widgets go above the overlay so station rows win their own taps; the
+        // empty screen keeps the tap-to-talk behavior.
+        CreateWidgetsLocked();
+        widgets_timer_ = lv_timer_create(OnWidgetsTimer, kWidgetsTimerPeriodMs, this);
     }
 
     bool SetEmotion(const char* emotion) override {
@@ -180,6 +218,16 @@ public:
                    (strcmp(emotion, "neutral") == 0 || strcmp(emotion, "robot_2") == 0);
         }
         return LcdDisplay::SetEmotion(emotion);
+    }
+
+    // Weather line in the bottom-right corner: small, out of the way of the
+    // face and the chat text, updated by the weather module after a refresh.
+    void SetWeatherText(const std::string& text) override {
+        DisplayLockGuard lock(this);
+        if (!lock) {
+            return;
+        }
+        weather_text_ = text;
     }
 
     bool ShowPairingScreen(const std::string& code, const std::string& url) override {
@@ -211,6 +259,45 @@ public:
 private:
     lv_obj_t* pairing_screen_ = nullptr;  // Child of the screen; valid under the lock only
     lv_obj_t* pairing_code_label_ = nullptr;
+    lv_obj_t* rail_box_ = nullptr;
+    lv_obj_t* rail_buttons_[4] = {};
+    lv_obj_t* page_chat_ = nullptr;
+    lv_obj_t* page_radio_ = nullptr;
+    lv_obj_t* page_home_ = nullptr;
+    lv_obj_t* page_settings_ = nullptr;
+    int page_index_ = 0;  // 0 chat, 1 radio, 2 Home Assistant, 3 settings
+    // Weather card on the chat page.
+    lv_obj_t* weather_city_ = nullptr;
+    lv_obj_t* weather_temp_ = nullptr;
+    lv_obj_t* weather_cond_ = nullptr;
+    lv_obj_t* weather_wind_ = nullptr;
+    lv_obj_t* weather_day_[2] = {};
+    lv_obj_t* weather_updated_ = nullptr;
+    // Radio page.
+    lv_obj_t* radio_rows_ = nullptr;
+    lv_obj_t* radio_page_label_ = nullptr;
+    lv_obj_t* radio_now_ = nullptr;
+    lv_obj_t* radio_state_ = nullptr;
+    lv_obj_t* radio_toggle_ = nullptr;
+    lv_obj_t* filter_all_ = nullptr;
+    lv_obj_t* filter_favorites_ = nullptr;
+    // Home Assistant page.
+    lv_obj_t* ha_rows_ = nullptr;
+    lv_obj_t* ha_status_ = nullptr;
+    std::string ha_signature_;
+    std::vector<ha::Entity> ha_entities_;
+    panel::WeatherConfig weather_config_cache_;
+    lv_timer_t* widgets_timer_ = nullptr;
+    std::vector<panel::RadioStation> stations_;
+    panel::ModuleFlags modules_ = {};
+    std::string weather_text_;
+    std::string weather_signature_;
+    std::string player_signature_;
+    size_t station_signature_ = 0;
+    uint32_t station_tick_ = 0;
+    uint32_t station_page_ = 0;
+    uint32_t station_pages_ = 1;
+    bool favorites_only_ = false;
 
     // Built-in avatar. The container lives inside emoji_box_ so it keeps the
     // emoji face's z-order; valid under the lock only.
@@ -268,6 +355,45 @@ private:
         pairing_screen_ = panel;
     }
 
+    // The uploaded photo is a static portrait: the blink and mouth patches are
+    // cut for the built-in art, so they would land on the wrong pixels.
+    static void OnUserAvatarDeleted(lv_event_t* event) {
+        heap_caps_free(lv_event_get_user_data(event));
+    }
+
+    bool CreateUserAvatarLocked(uint8_t* pixels) {
+        avatar_box_ = lv_obj_create(emoji_box_);
+        if (avatar_box_ == nullptr) {
+            return false;
+        }
+        lv_obj_remove_style_all(avatar_box_);
+        lv_obj_set_size(avatar_box_, kAvatarCanvas, kAvatarCanvas);
+        lv_obj_set_pos(avatar_box_, 0, 0);
+        lv_obj_remove_flag(avatar_box_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(avatar_box_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(avatar_box_, OnScreenClicked, LV_EVENT_CLICKED, nullptr);
+        FillAvatarDsc(&avatar_base_dsc_, pixels, avatar::kPixelBytes, kAvatarCanvas, kAvatarCanvas,
+                      LV_COLOR_FORMAT_RGB565);
+        auto* base = lv_img_create(avatar_box_);
+        if (base == nullptr) {
+            lv_obj_del(avatar_box_);
+            avatar_box_ = nullptr;
+            return false;
+        }
+        lv_image_set_src(base, &avatar_base_dsc_);
+        lv_obj_set_pos(base, 0, 0);
+        // The image widget does not own the pixel buffer; free it with the widget.
+        lv_obj_add_event_cb(base, OnUserAvatarDeleted, LV_EVENT_DELETE, pixels);
+        avatar_active_ = true;
+        if (emoji_label_ != nullptr) {
+            lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (emoji_image_ != nullptr) {
+            lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
+        }
+        return true;
+    }
+
     void CreateAvatarLocked() {
         // A/B switch: the render-off baseline (emoji face) and the animated
         // avatar were both bench-validated healthy (wakes fire, AFE ringbuff
@@ -283,6 +409,19 @@ private:
         // avatar replaces; other styles keep the previous presentation.
         if (emoji_box_ == nullptr) {
             return;
+        }
+        // A stored user photo wins over the built-in art; any failure keeps
+        // the built-in avatar.
+        uint8_t* user_pixels = nullptr;
+        size_t user_bytes = 0;
+        if (avatar::Load(&user_pixels, &user_bytes)) {
+            if (CreateUserAvatarLocked(user_pixels)) {
+                ESP_LOGI(kTag, "User avatar enabled (%dx%d, %u bytes)", kAvatarCanvas,
+                         kAvatarCanvas, static_cast<unsigned>(user_bytes));
+                return;
+            }
+            heap_caps_free(user_pixels);
+            ESP_LOGW(kTag, "User avatar widget failed; using the built-in avatar");
         }
         if (sunton_avatar_base_rgb565_length != kAvatarBaseBytes ||
             sunton_avatar_blink_l_rgb565a8_length != kAvatarBlinkLBytes ||
@@ -309,6 +448,8 @@ private:
         lv_obj_set_size(avatar_box_, kAvatarCanvas, kAvatarCanvas);
         lv_obj_set_pos(avatar_box_, 0, 0);
         lv_obj_remove_flag(avatar_box_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(avatar_box_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(avatar_box_, OnScreenClicked, LV_EVENT_CLICKED, nullptr);
 
         auto* base = lv_img_create(avatar_box_);
         auto* blink_l = lv_img_create(avatar_box_);
@@ -352,6 +493,912 @@ private:
             ESP_LOGW(kTag, "Avatar timer allocation failed; showing a static portrait");
         } else {
             ESP_LOGI(kTag, "Built-in avatar enabled (%dx%d)", kAvatarCanvas, kAvatarCanvas);
+        }
+    }
+
+    // ---- idle screen: left rail of pages ----
+
+    static void SetWidgetVisible(lv_obj_t* obj, bool visible) {
+        if (obj == nullptr) {
+            return;
+        }
+        if (visible) {
+            lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    lv_color_t TextColor() {
+        auto* theme = static_cast<LvglTheme*>(GetTheme());
+        return theme != nullptr ? theme->text_color() : lv_color_white();
+    }
+
+    lv_color_t CardColor() {
+        auto* theme = static_cast<LvglTheme*>(GetTheme());
+        return theme != nullptr ? theme->background_color() : lv_color_black();
+    }
+
+    lv_color_t AccentColor() { return lv_palette_main(LV_PALETTE_GREEN); }
+
+    lv_obj_t* MakeCard(lv_obj_t* parent, int x, int y, int width, int height) {
+        auto* card = lv_obj_create(parent);
+        if (card == nullptr) {
+            return nullptr;
+        }
+        lv_obj_remove_style_all(card);
+        lv_obj_set_pos(card, x, y);
+        lv_obj_set_size(card, width, height);
+        lv_obj_set_style_radius(card, 14, 0);
+        lv_obj_set_style_bg_color(card, CardColor(), 0);
+        lv_obj_set_style_bg_opa(card, LV_OPA_80, 0);
+        lv_obj_set_style_pad_all(card, 10, 0);
+        lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+        return card;
+    }
+
+    lv_obj_t* MakeLabel(lv_obj_t* parent, const char* text) {
+        auto* label = lv_label_create(parent);
+        if (label != nullptr) {
+            lv_label_set_text(label, text);
+            lv_obj_set_style_text_color(label, TextColor(), 0);
+        }
+        return label;
+    }
+
+    void CreateWidgetsLocked() {
+        modules_ = panel::PanelStorage::GetInstance().GetModules();
+        weather_config_cache_ = panel::PanelStorage::GetInstance().GetWeather();
+        // Pages first, rail last: a full-screen page under the rail swallowed
+        // every rail tap on the bench.
+        CreateChatPageLocked();
+        CreateRadioPageLocked();
+        CreateHomePageLocked();
+        CreateSettingsPageLocked();
+        CreateRailLocked();
+        ShowPageLocked(page_index_);
+    }
+
+    void CreateRailLocked() {
+        rail_box_ = lv_obj_create(lv_screen_active());
+        if (rail_box_ == nullptr) {
+            return;
+        }
+        lv_obj_remove_style_all(rail_box_);
+        lv_obj_set_pos(rail_box_, kRailX, kRailY);
+        lv_obj_set_size(rail_box_, kRailWidth, kContentHeight);
+        lv_obj_set_style_pad_all(rail_box_, 0, 0);
+        lv_obj_set_style_pad_row(rail_box_, kRailGap, 0);
+        lv_obj_set_flex_flow(rail_box_, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(rail_box_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(rail_box_, LV_OBJ_FLAG_SCROLLABLE);
+        static const char* kTitles[4] = {"AI", "FM", "HA", "..."};
+        for (int i = 0; i < 4; ++i) {
+            auto* button = lv_obj_create(rail_box_);
+            if (button == nullptr) {
+                break;
+            }
+            lv_obj_remove_style_all(button);
+            lv_obj_set_size(button, kRailWidth, kRailButtonHeight);
+            lv_obj_set_style_radius(button, 12, 0);
+            lv_obj_set_style_bg_color(button, CardColor(), 0);
+            lv_obj_set_style_bg_opa(button, LV_OPA_60, 0);
+            lv_obj_set_style_border_width(button, 1, 0);
+            lv_obj_set_style_border_color(button, TextColor(), 0);
+            lv_obj_set_style_border_opa(button, LV_OPA_20, 0);
+            lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE);
+            auto* label = lv_label_create(button);
+            if (label != nullptr) {
+                lv_label_set_text(label, kTitles[i]);
+                lv_obj_set_style_text_color(label, TextColor(), 0);
+                lv_obj_center(label);
+            }
+            lv_obj_set_user_data(button, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
+            lv_obj_add_event_cb(button, OnRailClicked, LV_EVENT_CLICKED, this);
+            rail_buttons_[i] = button;
+        }
+    }
+
+    // The rail entries that have no working page yet are hidden instead of
+    // pretending to do something.
+    void UpdateRailLocked() {
+        const bool radio_enabled = modules_.radio_widget && modules_.radio;
+        for (int i = 0; i < 4; ++i) {
+            if (rail_buttons_[i] == nullptr) {
+                continue;
+            }
+            bool visible = true;
+            if (i == 1) {
+                visible = radio_enabled;
+            }
+            if (i == 2) {
+                visible = modules_.home_assistant;
+            }
+            SetWidgetVisible(rail_buttons_[i], visible);
+            const bool active = i == page_index_;
+            lv_obj_set_style_border_opa(rail_buttons_[i], active ? LV_OPA_COVER : LV_OPA_20, 0);
+            lv_obj_set_style_border_color(rail_buttons_[i], active ? AccentColor() : TextColor(),
+                                          0);
+            if (active) {
+                lv_obj_set_style_bg_opa(rail_buttons_[i], LV_OPA_40, 0);
+                lv_obj_set_style_bg_color(rail_buttons_[i], AccentColor(), 0);
+            } else {
+                lv_obj_set_style_bg_opa(rail_buttons_[i], LV_OPA_60, 0);
+                lv_obj_set_style_bg_color(rail_buttons_[i], CardColor(), 0);
+            }
+        }
+    }
+
+    void ShowPageLocked(int index) {
+        const bool radio_enabled = modules_.radio_widget && modules_.radio;
+        const bool ha_enabled = modules_.home_assistant;
+        if ((index == 1 && !radio_enabled) || (index == 2 && !ha_enabled)) {
+            index = 0;
+        }
+        page_index_ = index;
+        SetWidgetVisible(page_chat_, page_index_ == 0);
+        SetWidgetVisible(page_radio_, page_index_ == 1);
+        SetWidgetVisible(page_home_, page_index_ == 2);
+        SetWidgetVisible(page_settings_, page_index_ == 3);
+        // The avatar and the chat area belong to the chat page; the other pages
+        // cover the center with their own cards.
+        SetWidgetVisible(avatar_box_, avatar_active_ && page_index_ == 0);
+        SetWidgetVisible(content_, page_index_ == 0);
+        UpdateRailLocked();
+        if (page_index_ == 2) {
+            // Show what is cached and fetch in the background.
+            RefreshHaPageLocked();
+            if (ha::GetCachedEntities().empty()) {
+                OnHaRefresh(nullptr);
+            }
+        }
+    }
+
+    static void OnRailClicked(lv_event_t* event) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(event));
+        auto* button = static_cast<lv_obj_t*>(lv_event_get_current_target(event));
+        if (self == nullptr || button == nullptr) {
+            return;
+        }
+        self->ShowPageLocked(
+            static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(button))));
+    }
+
+    // ---- chat page: avatar stays in the center, weather card on the right ----
+
+    void CreateChatPageLocked() {
+        page_chat_ = lv_obj_create(lv_screen_active());
+        if (page_chat_ == nullptr) {
+            return;
+        }
+        lv_obj_remove_style_all(page_chat_);
+        lv_obj_set_pos(page_chat_, kContentX, kContentY);
+        lv_obj_set_size(page_chat_, LV_HOR_RES - kContentX, LV_VER_RES - kContentY);
+        lv_obj_set_style_bg_opa(page_chat_, LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(page_chat_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(page_chat_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(page_chat_, OnScreenClicked, LV_EVENT_CLICKED, nullptr);
+
+        auto* card = MakeCard(page_chat_, LV_HOR_RES - kWeatherCardWidth - 12 - kContentX, 0,
+                              kWeatherCardWidth, kContentHeight);
+        if (card == nullptr) {
+            return;
+        }
+        lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(card, 8, 0);
+        weather_city_ = MakeLabel(card, "Погода");
+        weather_temp_ = MakeLabel(card, "--°");
+        const lv_font_t* big = PairingCodeFont();
+        if (big != nullptr && weather_temp_ != nullptr) {
+            lv_obj_set_style_text_font(weather_temp_, big, 0);
+        }
+        weather_cond_ = MakeLabel(card, "");
+        if (weather_cond_ != nullptr) {
+            lv_obj_set_width(weather_cond_, lv_pct(100));
+            lv_label_set_long_mode(weather_cond_, LV_LABEL_LONG_WRAP);
+        }
+        weather_wind_ = MakeLabel(card, "");
+        for (auto& day : weather_day_) {
+            day = MakeLabel(card, "");
+            lv_obj_set_width(day, lv_pct(100));
+            lv_label_set_long_mode(day, LV_LABEL_LONG_DOT);
+        }
+        weather_updated_ = MakeLabel(card, "");
+        auto* refresh = MakeLabel(card, "Обновить");
+        if (refresh != nullptr) {
+            lv_obj_add_flag(refresh, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_border_width(refresh, 1, 0);
+            lv_obj_set_style_border_color(refresh, AccentColor(), 0);
+            lv_obj_set_style_radius(refresh, 8, 0);
+            lv_obj_set_style_pad_all(refresh, 6, 0);
+            lv_obj_add_event_cb(refresh, OnWeatherRefresh, LV_EVENT_CLICKED, this);
+            lv_obj_add_flag(refresh, LV_OBJ_FLAG_CLICKABLE);
+        }
+    }
+
+    static void OnWeatherRefresh(lv_event_t* event) {
+        (void)event;
+        Application::GetInstance().Schedule([]() {
+            std::string error;
+            if (!weather::Refresh(&error)) {
+                ESP_LOGW("SuntonVoice", "Weather refresh failed: %s", error.c_str());
+            }
+        });
+    }
+
+    // ---- radio page: player on the left, station list on the right ----
+
+    void CreateRadioPageLocked() {
+        page_radio_ = lv_obj_create(lv_screen_active());
+        if (page_radio_ == nullptr) {
+            return;
+        }
+        lv_obj_remove_style_all(page_radio_);
+        lv_obj_set_pos(page_radio_, kContentX, kContentY);
+        lv_obj_set_size(page_radio_, LV_HOR_RES - kContentX, LV_VER_RES - kContentY);
+        lv_obj_set_style_bg_opa(page_radio_, LV_OPA_TRANSP, 0);
+        lv_obj_add_flag(page_radio_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(page_radio_, LV_OBJ_FLAG_SCROLLABLE);
+
+        auto* player =
+            MakeCard(page_radio_, kContentX, kContentY, kRadioPlayerWidth, kContentHeight);
+        if (player != nullptr) {
+            lv_obj_set_flex_flow(player, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_style_pad_row(player, 10, 0);
+            radio_now_ = MakeLabel(player, "Радио");
+            lv_obj_set_width(radio_now_, lv_pct(100));
+            lv_label_set_long_mode(radio_now_, LV_LABEL_LONG_WRAP);
+            radio_state_ = MakeLabel(player, "");
+            auto* buttons = lv_obj_create(player);
+            if (buttons != nullptr) {
+                lv_obj_remove_style_all(buttons);
+                lv_obj_set_width(buttons, lv_pct(100));
+                lv_obj_set_height(buttons, LV_SIZE_CONTENT);
+                lv_obj_set_style_pad_column(buttons, 10, 0);
+                lv_obj_set_flex_flow(buttons, LV_FLEX_FLOW_ROW);
+                lv_obj_set_flex_align(buttons, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                                      LV_FLEX_ALIGN_CENTER);
+                lv_obj_remove_flag(buttons, LV_OBJ_FLAG_SCROLLABLE);
+                auto make_button = [&](const char* text, lv_event_cb_t callback, intptr_t data) {
+                    auto* button = MakeLabel(buttons, text);
+                    if (button == nullptr) {
+                        return;
+                    }
+                    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+                    lv_obj_set_style_border_width(button, 1, 0);
+                    lv_obj_set_style_border_color(button, TextColor(), 0);
+                    lv_obj_set_style_border_opa(button, LV_OPA_30, 0);
+                    lv_obj_set_style_radius(button, 8, 0);
+                    lv_obj_set_style_pad_all(button, 8, 0);
+                    lv_obj_set_user_data(button, reinterpret_cast<void*>(data));
+                    lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, this);
+                };
+                make_button("<<", OnRadioPrev, 0);
+                radio_toggle_ = MakeLabel(buttons, ">>");
+                if (radio_toggle_ != nullptr) {
+                    lv_obj_add_flag(radio_toggle_, LV_OBJ_FLAG_CLICKABLE);
+                    lv_obj_set_style_border_width(radio_toggle_, 1, 0);
+                    lv_obj_set_style_border_color(radio_toggle_, AccentColor(), 0);
+                    lv_obj_set_style_radius(radio_toggle_, 8, 0);
+                    lv_obj_set_style_pad_all(radio_toggle_, 8, 0);
+                    lv_obj_add_event_cb(radio_toggle_, OnRadioToggle, LV_EVENT_CLICKED, this);
+                }
+                make_button(">", OnRadioNext, 0);
+                make_button("*", OnRadioFavorite, 0);
+                make_button("[]", OnRadioStop, 0);
+            }
+        }
+
+        auto* list =
+            MakeCard(page_radio_, kRadioPlayerWidth + 10, 0, kRadioListWidth, kContentHeight);
+        if (list != nullptr) {
+            lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_style_pad_row(list, 6, 0);
+            auto* filters = lv_obj_create(list);
+            if (filters != nullptr) {
+                lv_obj_remove_style_all(filters);
+                lv_obj_set_width(filters, lv_pct(100));
+                lv_obj_set_height(filters, LV_SIZE_CONTENT);
+                lv_obj_set_style_pad_column(filters, 8, 0);
+                lv_obj_set_flex_flow(filters, LV_FLEX_FLOW_ROW);
+                lv_obj_remove_flag(filters, LV_OBJ_FLAG_SCROLLABLE);
+                filter_all_ = MakeLabel(filters, "Все");
+                filter_favorites_ = MakeLabel(filters, "*");
+                for (auto* label : {filter_all_, filter_favorites_}) {
+                    if (label == nullptr) {
+                        continue;
+                    }
+                    lv_obj_add_flag(label, LV_OBJ_FLAG_CLICKABLE);
+                    lv_obj_set_style_pad_all(label, 6, 0);
+                    lv_obj_set_style_radius(label, 6, 0);
+                    lv_obj_set_style_border_width(label, 1, 0);
+                    lv_obj_set_style_border_color(label, TextColor(), 0);
+                    lv_obj_set_style_border_opa(label, LV_OPA_20, 0);
+                }
+                if (filter_all_ != nullptr) {
+                    lv_obj_set_user_data(filter_all_, reinterpret_cast<void*>(0));
+                    lv_obj_add_event_cb(filter_all_, OnFilterClicked, LV_EVENT_CLICKED, this);
+                }
+                if (filter_favorites_ != nullptr) {
+                    lv_obj_set_user_data(filter_favorites_, reinterpret_cast<void*>(1));
+                    lv_obj_add_event_cb(filter_favorites_, OnFilterClicked, LV_EVENT_CLICKED, this);
+                }
+            }
+            radio_rows_ = lv_obj_create(list);
+            if (radio_rows_ != nullptr) {
+                lv_obj_remove_style_all(radio_rows_);
+                lv_obj_set_width(radio_rows_, lv_pct(100));
+                lv_obj_set_flex_grow(radio_rows_, 1);
+                lv_obj_set_style_pad_all(radio_rows_, 0, 0);
+                lv_obj_set_style_pad_row(radio_rows_, 4, 0);
+                lv_obj_set_flex_flow(radio_rows_, LV_FLEX_FLOW_COLUMN);
+                lv_obj_set_scroll_dir(radio_rows_, LV_DIR_VER);
+                lv_obj_set_scrollbar_mode(radio_rows_, LV_SCROLLBAR_MODE_OFF);
+            }
+            auto* nav = lv_obj_create(list);
+            if (nav != nullptr) {
+                lv_obj_remove_style_all(nav);
+                lv_obj_set_width(nav, lv_pct(100));
+                lv_obj_set_height(nav, 32);
+                lv_obj_set_style_pad_column(nav, 12, 0);
+                lv_obj_set_flex_flow(nav, LV_FLEX_FLOW_ROW);
+                lv_obj_set_flex_align(nav, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                                      LV_FLEX_ALIGN_CENTER);
+                lv_obj_remove_flag(nav, LV_OBJ_FLAG_SCROLLABLE);
+                auto* prev = MakeLabel(nav, "<");
+                radio_page_label_ = MakeLabel(nav, "1/1");
+                auto* next = MakeLabel(nav, ">");
+                if (prev != nullptr) {
+                    lv_obj_add_flag(prev, LV_OBJ_FLAG_CLICKABLE);
+                    lv_obj_set_user_data(prev, reinterpret_cast<void*>(-1));
+                    lv_obj_add_event_cb(prev, OnRadioPageClicked, LV_EVENT_CLICKED, this);
+                }
+                if (next != nullptr) {
+                    lv_obj_add_flag(next, LV_OBJ_FLAG_CLICKABLE);
+                    lv_obj_set_user_data(next, reinterpret_cast<void*>(1));
+                    lv_obj_add_event_cb(next, OnRadioPageClicked, LV_EVENT_CLICKED, this);
+                }
+            }
+        }
+    }
+
+    void CreateHomePageLocked() {
+        page_home_ = lv_obj_create(lv_screen_active());
+        if (page_home_ == nullptr) {
+            return;
+        }
+        lv_obj_remove_style_all(page_home_);
+        lv_obj_set_pos(page_home_, kContentX, kContentY);
+        lv_obj_set_size(page_home_, LV_HOR_RES - kContentX, LV_VER_RES - kContentY);
+        lv_obj_set_style_bg_opa(page_home_, LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(page_home_, LV_OBJ_FLAG_SCROLLABLE);
+        auto* card =
+            MakeCard(page_home_, kContentX, kContentY, LV_HOR_RES - kContentX - 12, kContentHeight);
+        if (card == nullptr) {
+            return;
+        }
+        lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(card, 6, 0);
+        auto* header = lv_obj_create(card);
+        if (header != nullptr) {
+            lv_obj_remove_style_all(header);
+            lv_obj_set_width(header, lv_pct(100));
+            lv_obj_set_height(header, LV_SIZE_CONTENT);
+            lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
+                                  LV_FLEX_ALIGN_CENTER);
+            lv_obj_remove_flag(header, LV_OBJ_FLAG_SCROLLABLE);
+            MakeLabel(header, "Home Assistant");
+            auto* refresh = MakeLabel(header, "Обновить");
+            if (refresh != nullptr) {
+                lv_obj_add_flag(refresh, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_set_style_border_width(refresh, 1, 0);
+                lv_obj_set_style_border_color(refresh, AccentColor(), 0);
+                lv_obj_set_style_radius(refresh, 8, 0);
+                lv_obj_set_style_pad_all(refresh, 6, 0);
+                lv_obj_add_event_cb(refresh, OnHaRefresh, LV_EVENT_CLICKED, this);
+            }
+        }
+        ha_status_ = MakeLabel(card, "Загрузка…");
+        if (ha_status_ != nullptr) {
+            lv_obj_set_width(ha_status_, lv_pct(100));
+            lv_label_set_long_mode(ha_status_, LV_LABEL_LONG_WRAP);
+        }
+        ha_rows_ = lv_obj_create(card);
+        if (ha_rows_ != nullptr) {
+            lv_obj_remove_style_all(ha_rows_);
+            lv_obj_set_width(ha_rows_, lv_pct(100));
+            lv_obj_set_flex_grow(ha_rows_, 1);
+            lv_obj_set_style_pad_all(ha_rows_, 0, 0);
+            lv_obj_set_style_pad_row(ha_rows_, 4, 0);
+            lv_obj_set_flex_flow(ha_rows_, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_scroll_dir(ha_rows_, LV_DIR_VER);
+            lv_obj_set_scrollbar_mode(ha_rows_, LV_SCROLLBAR_MODE_OFF);
+        }
+    }
+
+    static void OnHaRefresh(lv_event_t* event) {
+        (void)event;
+        Application::GetInstance().Schedule([]() {
+            std::vector<ha::Entity> entities;
+            std::string error;
+            if (!ha::FetchEntities(&entities, &error)) {
+                ESP_LOGW("SuntonVoice", "Home Assistant: %s", error.c_str());
+            }
+        });
+    }
+
+    static void OnHaEntityClicked(lv_event_t* event) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(event));
+        auto* row = static_cast<lv_obj_t*>(lv_event_get_current_target(event));
+        if (self == nullptr || row == nullptr) {
+            return;
+        }
+        const auto index = reinterpret_cast<size_t>(lv_obj_get_user_data(row));
+        if (index == 0 || index > self->ha_entities_.size()) {
+            return;
+        }
+        const std::string entity_id = self->ha_entities_[index - 1].entity_id;
+        Application::GetInstance().Schedule([entity_id]() {
+            std::string error;
+            if (ha::Toggle(entity_id, &error)) {
+                std::vector<ha::Entity> entities;
+                ha::FetchEntities(&entities, &error);
+            } else {
+                ESP_LOGW("SuntonVoice", "Home Assistant toggle: %s", error.c_str());
+            }
+        });
+    }
+
+    void RefreshHaPageLocked() {
+        if (ha_rows_ == nullptr) {
+            return;
+        }
+        auto entities = ha::GetCachedEntities();
+        std::string signature;
+        for (const auto& entity : entities) {
+            signature += entity.entity_id + "=" + entity.state + ";";
+        }
+        if (signature == ha_signature_) {
+            return;
+        }
+        ha_signature_ = signature;
+        ha_entities_ = std::move(entities);
+        lv_obj_clean(ha_rows_);
+        if (ha_entities_.empty()) {
+            if (ha_status_ != nullptr) {
+                lv_label_set_text(ha_status_,
+                                  "Список пуст. Задайте URL и токен в веб-панели и нажмите "
+                                  "«Обновить».");
+            }
+            return;
+        }
+        if (ha_status_ != nullptr) {
+            char text[64];
+            snprintf(text, sizeof(text), "Сущностей: %u",
+                     static_cast<unsigned>(ha_entities_.size()));
+            lv_label_set_text(ha_status_, text);
+        }
+        for (size_t index = 0; index < ha_entities_.size(); ++index) {
+            const ha::Entity& entity = ha_entities_[index];
+            auto* row = lv_obj_create(ha_rows_);
+            if (row == nullptr) {
+                break;
+            }
+            lv_obj_remove_style_all(row);
+            lv_obj_set_width(row, lv_pct(100));
+            lv_obj_set_height(row, 44);
+            lv_obj_set_style_radius(row, 8, 0);
+            lv_obj_set_style_bg_color(row, CardColor(), 0);
+            lv_obj_set_style_bg_opa(row, LV_OPA_30, 0);
+            lv_obj_set_style_pad_all(row, 8, 0);
+            lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+            char text[160];
+            snprintf(text, sizeof(text), "%s — %s", entity.name.c_str(), entity.state.c_str());
+            auto* label = MakeLabel(row, text);
+            if (label != nullptr) {
+                lv_obj_set_width(label, lv_pct(100));
+                lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+            }
+            if (entity.can_toggle) {
+                lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_set_user_data(row, reinterpret_cast<void*>(index + 1));
+                lv_obj_add_event_cb(row, OnHaEntityClicked, LV_EVENT_CLICKED, this);
+            }
+        }
+    }
+
+    void CreateSettingsPageLocked() {
+        page_settings_ = lv_obj_create(lv_screen_active());
+        if (page_settings_ == nullptr) {
+            return;
+        }
+        lv_obj_remove_style_all(page_settings_);
+        lv_obj_set_pos(page_settings_, kContentX, kContentY);
+        lv_obj_set_size(page_settings_, LV_HOR_RES - kContentX, LV_VER_RES - kContentY);
+        lv_obj_set_style_bg_opa(page_settings_, LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(page_settings_, LV_OBJ_FLAG_SCROLLABLE);
+        auto* card = MakeCard(page_settings_, 0, 0, LV_HOR_RES - kContentX - 12, kContentHeight);
+        if (card != nullptr) {
+            lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_style_pad_row(card, 8, 0);
+            MakeLabel(card, "Настройки");
+            auto* hint = MakeLabel(card,
+                                   "Громкость, яркость, тема, язык, wake word, Wi-Fi и "
+                                   "перезагрузка — в веб-панели по адресу платы.");
+            if (hint != nullptr) {
+                lv_obj_set_width(hint, lv_pct(100));
+                lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+            }
+        }
+    }
+
+    // ---- weather card ----
+
+    void RefreshWeatherCardLocked() {
+        if (weather_city_ == nullptr) {
+            return;
+        }
+        const weather::Report report = weather::GetReport();
+        const panel::WeatherConfig& config = weather_config_cache_;
+        char city[80];
+        snprintf(city, sizeof(city), "%s", config.city.empty() ? "Погода" : config.city.c_str());
+        char temperature[24];
+        char condition[96];
+        char wind[32];
+        char days[2][96];
+        char updated[64];
+        if (report.valid) {
+            snprintf(temperature, sizeof(temperature), "%d°",
+                     static_cast<int>(std::lround(report.temperature)));
+            snprintf(condition, sizeof(condition), "%s",
+                     report.description.empty() ? "" : report.description.c_str());
+            if (report.wind >= 0) {
+                snprintf(wind, sizeof(wind), "ветер %.1f м/с", report.wind);
+            } else {
+                wind[0] = '\0';
+            }
+            // Two upcoming days, weekday names come from the local clock.
+            time_t now = time(nullptr);
+            for (int i = 0; i < 2; ++i) {
+                struct tm day_tm;
+                const time_t at = now + (i + 1) * 24 * 60 * 60;
+                int weekday = -1;
+                if (localtime_r(&at, &day_tm)) {
+                    weekday = day_tm.tm_wday;
+                }
+                static const char* kWeekdays[] = {"Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"};
+                const char* name = weekday >= 0 ? kWeekdays[weekday] : "--";
+                if (report.days[i].precipitation >= 0) {
+                    snprintf(days[i], sizeof(days[i]), "%s  %d° / %d°  %d%%", name,
+                             static_cast<int>(std::lround(report.days[i].minimum)),
+                             static_cast<int>(std::lround(report.days[i].maximum)),
+                             report.days[i].precipitation);
+                } else {
+                    snprintf(days[i], sizeof(days[i]), "%s  %d° / %d°", name,
+                             static_cast<int>(std::lround(report.days[i].minimum)),
+                             static_cast<int>(std::lround(report.days[i].maximum)));
+                }
+            }
+            struct tm tm_now;
+            if (localtime_r(&now, &tm_now)) {
+                snprintf(updated, sizeof(updated), "обн. %02d:%02d", tm_now.tm_hour, tm_now.tm_min);
+            } else {
+                updated[0] = '\0';
+            }
+        } else {
+            snprintf(temperature, sizeof(temperature), "--°");
+            snprintf(condition, sizeof(condition), "%s",
+                     config.has_location ? "нет данных" : "город не выбран — задайте в панели");
+            wind[0] = '\0';
+            days[0][0] = '\0';
+            days[1][0] = '\0';
+            updated[0] = '\0';
+        }
+        std::string signature =
+            std::string(city) + temperature + condition + wind + days[0] + days[1] + updated;
+        if (signature == weather_signature_) {
+            return;
+        }
+        weather_signature_ = signature;
+        lv_label_set_text(weather_city_, city);
+        lv_label_set_text(weather_temp_, temperature);
+        lv_label_set_text(weather_cond_, condition);
+        lv_label_set_text(weather_wind_, wind);
+        lv_label_set_text(weather_day_[0], days[0]);
+        lv_label_set_text(weather_day_[1], days[1]);
+        lv_label_set_text(weather_updated_, updated);
+    }
+
+    // ---- radio helpers ----
+
+    void UpdatePlayerLabelsLocked() {
+        if (radio_now_ == nullptr) {
+            return;
+        }
+        const radio::Status status = radio::RadioPlayer::GetInstance().GetStatus();
+        std::string now = "Радио";
+        std::string state;
+        std::string toggle = ">";
+        switch (status.state) {
+            case radio::State::kPlaying:
+                now = status.name.empty() ? status.url : status.name;
+                state = "играет " + std::to_string(status.played_ms / 1000 / 60) + ":" +
+                        (status.played_ms / 1000 % 60 < 10 ? "0" : "") +
+                        std::to_string(status.played_ms / 1000 % 60);
+                toggle = "||";
+                break;
+            case radio::State::kConnecting:
+                now = status.name.empty() ? status.url : status.name;
+                state = "подключение…";
+                toggle = "||";
+                break;
+            case radio::State::kError:
+                state = "ошибка: " + status.error;
+                break;
+            default:
+                state = "ничего не играет";
+                break;
+        }
+        const std::string signature = now + "|" + state + "|" + toggle;
+        if (signature == player_signature_) {
+            return;
+        }
+        player_signature_ = signature;
+        lv_label_set_text(radio_now_, now.c_str());
+        lv_label_set_text(radio_state_, state.c_str());
+        if (radio_toggle_ != nullptr) {
+            lv_label_set_text(radio_toggle_, toggle.c_str());
+        }
+    }
+
+    void EnsureStationListLocked(bool force) {
+        if (radio_rows_ == nullptr) {
+            return;
+        }
+        auto list = panel::PanelStorage::GetInstance().LoadStations();
+        size_t signature = 2166136261u;  // FNV-1a, 32-bit target
+        for (const auto& station : list) {
+            for (char c : station.name) {
+                signature = (signature ^ static_cast<unsigned char>(c)) * 16777619u;
+            }
+            signature = (signature ^ (station.favorite ? 1u : 0u)) * 16777619u;
+            signature = (signature ^ static_cast<unsigned char>(station.url.size())) * 16777619u;
+        }
+        signature = (signature ^ list.size()) * 16777619u;
+        signature = (signature ^ (favorites_only_ ? 1u : 0u)) * 16777619u;
+        stations_ = std::move(list);
+        std::stable_sort(stations_.begin(), stations_.end(),
+                         [](const panel::RadioStation& a, const panel::RadioStation& b) {
+                             return a.favorite && !b.favorite;
+                         });
+        if (!force && signature == station_signature_) {
+            return;
+        }
+        station_signature_ = signature;
+        RebuildStationRowsLocked();
+    }
+
+    size_t VisibleStationCountLocked() const {
+        if (!favorites_only_) {
+            return stations_.size();
+        }
+        return static_cast<size_t>(
+            std::count_if(stations_.begin(), stations_.end(),
+                          [](const panel::RadioStation& station) { return station.favorite; }));
+    }
+
+    void RebuildStationRowsLocked() {
+        if (radio_rows_ == nullptr) {
+            return;
+        }
+        lv_obj_clean(radio_rows_);
+        const size_t visible = VisibleStationCountLocked();
+        station_pages_ = static_cast<uint32_t>((visible + kStationsPerPage - 1) / kStationsPerPage);
+        if (station_pages_ == 0) {
+            station_pages_ = 1;
+        }
+        station_page_ = std::min<uint32_t>(station_page_, station_pages_ - 1);
+        if (radio_page_label_ != nullptr) {
+            char text[24];
+            snprintf(text, sizeof(text), "%u/%u", static_cast<unsigned>(station_page_ + 1),
+                     static_cast<unsigned>(station_pages_));
+            lv_label_set_text(radio_page_label_, text);
+        }
+        if (filter_all_ != nullptr && filter_favorites_ != nullptr) {
+            lv_obj_set_style_border_opa(filter_all_, favorites_only_ ? LV_OPA_20 : LV_OPA_COVER, 0);
+            lv_obj_set_style_border_opa(filter_favorites_,
+                                        favorites_only_ ? LV_OPA_COVER : LV_OPA_20, 0);
+        }
+        if (visible == 0) {
+            MakeLabel(radio_rows_, favorites_only_ ? "Избранного нет" : "Станций нет");
+            return;
+        }
+        size_t seen = 0;
+        size_t shown = 0;
+        const size_t skip = station_page_ * kStationsPerPage;
+        for (size_t i = 0; i < stations_.size() && shown < kStationsPerPage; ++i) {
+            if (favorites_only_ && !stations_[i].favorite) {
+                continue;
+            }
+            if (seen++ < skip) {
+                continue;
+            }
+            auto* row = lv_obj_create(radio_rows_);
+            if (row == nullptr) {
+                break;
+            }
+            lv_obj_remove_style_all(row);
+            lv_obj_set_width(row, lv_pct(100));
+            lv_obj_set_height(row, kStationRowHeight);
+            lv_obj_set_style_radius(row, 8, 0);
+            lv_obj_set_style_bg_color(row, CardColor(), 0);
+            lv_obj_set_style_bg_opa(row, LV_OPA_30, 0);
+            lv_obj_set_style_pad_all(row, 8, 0);
+            lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+            char text[160];
+            snprintf(text, sizeof(text), "%s%s", stations_[i].favorite ? "* " : "",
+                     stations_[i].name.c_str());
+            auto* label = MakeLabel(row, text);
+            if (label != nullptr) {
+                lv_obj_set_width(label, lv_pct(100));
+                lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+            }
+            lv_obj_set_user_data(row, reinterpret_cast<void*>(i + 1));
+            lv_obj_add_event_cb(row, OnStationRowClicked, LV_EVENT_CLICKED, this);
+            ++shown;
+        }
+    }
+
+    void PlayStationIndexLocked(size_t index) {
+        if (index == 0 || index > stations_.size()) {
+            return;
+        }
+        const panel::RadioStation station = stations_[index - 1];
+        Application::GetInstance().Schedule([station]() {
+            std::string error;
+            if (!radio::RadioPlayer::GetInstance().Play(station, &error)) {
+                ESP_LOGW("SuntonVoice", "Radio start failed: %s", error.c_str());
+            }
+        });
+    }
+
+    static void OnStationRowClicked(lv_event_t* event) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(event));
+        auto* row = static_cast<lv_obj_t*>(lv_event_get_current_target(event));
+        if (self == nullptr || row == nullptr) {
+            return;
+        }
+        if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+            return;
+        }
+        self->PlayStationIndexLocked(reinterpret_cast<size_t>(lv_obj_get_user_data(row)));
+    }
+
+    int64_t CurrentStationIndexLocked() {
+        const auto status = radio::RadioPlayer::GetInstance().GetStatus();
+        for (size_t i = 0; i < stations_.size(); ++i) {
+            if (stations_[i].id == status.station_id) {
+                return static_cast<int64_t>(i + 1);
+            }
+        }
+        return 0;
+    }
+
+    static void OnRadioPrev(lv_event_t* event) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(event));
+        if (self == nullptr || self->stations_.empty()) {
+            return;
+        }
+        int64_t index = self->CurrentStationIndexLocked();
+        index = index == 0
+                    ? static_cast<int64_t>(self->stations_.size())
+                    : (index == 1 ? static_cast<int64_t>(self->stations_.size()) : index - 1);
+        self->PlayStationIndexLocked(static_cast<size_t>(index));
+    }
+
+    static void OnRadioNext(lv_event_t* event) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(event));
+        if (self == nullptr || self->stations_.empty()) {
+            return;
+        }
+        int64_t index = self->CurrentStationIndexLocked();
+        index = index == 0 || index == static_cast<int64_t>(self->stations_.size()) ? 1 : index + 1;
+        self->PlayStationIndexLocked(static_cast<size_t>(index));
+    }
+
+    static void OnRadioToggle(lv_event_t* event) {
+        (void)event;
+        const auto status = radio::RadioPlayer::GetInstance().GetStatus();
+        if (status.state == radio::State::kPlaying || status.state == radio::State::kConnecting) {
+            radio::RadioPlayer::GetInstance().Stop();
+        }
+    }
+
+    static void OnRadioStop(lv_event_t* event) {
+        (void)event;
+        radio::RadioPlayer::GetInstance().Stop();
+    }
+
+    static void OnRadioFavorite(lv_event_t* event) {
+        (void)event;
+        auto& storage = panel::PanelStorage::GetInstance();
+        auto stations = storage.LoadStations();
+        const std::string id = radio::RadioPlayer::GetInstance().GetStatus().station_id;
+        for (auto& station : stations) {
+            if (station.id == id) {
+                station.favorite = !station.favorite;
+                std::string error;
+                if (!storage.SaveStations(stations, &error)) {
+                    ESP_LOGW("SuntonVoice", "Favorite write failed: %s", error.c_str());
+                }
+                return;
+            }
+        }
+    }
+
+    static void OnFilterClicked(lv_event_t* event) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(event));
+        auto* target = static_cast<lv_obj_t*>(lv_event_get_current_target(event));
+        if (self == nullptr || target == nullptr) {
+            return;
+        }
+        self->favorites_only_ = reinterpret_cast<intptr_t>(lv_obj_get_user_data(target)) != 0;
+        self->station_page_ = 0;
+        self->station_signature_ = 0;
+        self->EnsureStationListLocked(true);
+    }
+
+    static void OnRadioPageClicked(lv_event_t* event) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(event));
+        auto* target = static_cast<lv_obj_t*>(lv_event_get_current_target(event));
+        if (self == nullptr || target == nullptr) {
+            return;
+        }
+        const auto delta = reinterpret_cast<intptr_t>(lv_obj_get_user_data(target));
+        const int64_t page = static_cast<int64_t>(self->station_page_) + delta;
+        if (page < 0) {
+            return;
+        }
+        self->station_page_ = static_cast<uint32_t>(
+            std::min<int64_t>(page, static_cast<int64_t>(self->station_pages_) - 1));
+        self->RebuildStationRowsLocked();
+    }
+
+    static void OnWidgetsTimer(lv_timer_t* timer) {
+        static_cast<SuntonLcdDisplay*>(lv_timer_get_user_data(timer))->TickWidgets();
+    }
+
+    void TickWidgets() {
+        const DeviceState state = Application::GetInstance().GetDeviceState();
+        // Only the idle screen needs these widgets. During a conversation or
+        // while the Wi-Fi portal is up the NVS reads and card refreshes would
+        // only add bus load to an already busy radio.
+        if (state != kDeviceStateIdle) {
+            return;
+        }
+        const panel::ModuleFlags flags = panel::PanelStorage::GetInstance().GetModules();
+        const bool changed = flags.radio != modules_.radio || flags.weather != modules_.weather ||
+                             flags.weather_widget != modules_.weather_widget ||
+                             flags.radio_widget != modules_.radio_widget ||
+                             flags.home_assistant != modules_.home_assistant;
+        if (changed) {
+            modules_ = flags;
+            ShowPageLocked(page_index_);
+        }
+        RefreshWeatherCardLocked();
+        UpdatePlayerLabelsLocked();
+        if (page_index_ == 2) {
+            RefreshHaPageLocked();
+        }
+        if (++station_tick_ >= kStationRefreshTicks) {
+            station_tick_ = 0;
+            // NVS is not free, so the slow values are re-read every few ticks.
+            weather_config_cache_ = panel::PanelStorage::GetInstance().GetWeather();
+            EnsureStationListLocked(false);
         }
     }
 
@@ -411,7 +1458,14 @@ private:
     static void OnScreenClicked(lv_event_t* event) {
         (void)event;
         auto& app = Application::GetInstance();
-        if (app.GetDeviceState() == kDeviceStateStarting) {
+        const DeviceState state = app.GetDeviceState();
+        if (state == kDeviceStateStarting) {
+            return;
+        }
+        if (state == kDeviceStateSpeaking) {
+            // A tap is the interrupt: stop the answer now instead of waiting
+            // for the last sentence and the server's end-of-turn.
+            app.AbortSpeaking(kAbortReasonNone);
             return;
         }
         app.ToggleChatState();

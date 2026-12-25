@@ -24,9 +24,23 @@ struct HomeAssistantConfig {
 struct WeatherConfig {
     std::string source;
     std::string city;
+    std::string country;
     std::string status;
     bool has_key = false;
+    bool has_location = false;
+    double latitude = 0;
+    double longitude = 0;
     int64_t updated_at = 0;
+};
+
+// Module switches and idle-screen widget switches from the device tab. Missing
+// keys mean "enabled", so a fresh NVS and an upgraded one behave the same.
+struct ModuleFlags {
+    bool radio = true;
+    bool weather = true;
+    bool home_assistant = true;
+    bool weather_widget = true;  // forecast line at the top of the idle screen
+    bool radio_widget = true;    // paged station tiles on the right
 };
 
 // Persistent panel configuration in the device NVS. Secrets are stored in their
@@ -47,8 +61,17 @@ public:
     bool SaveWeather(const std::optional<std::string>& source,
                      const std::optional<std::string>& city, const std::optional<std::string>& key,
                      std::string* error);
-    // Called by the future weather module after an update attempt.
+    // Stores the geocoded city used by the weather module; the name shown in
+    // the panel stays "city", the coordinates drive the forecast request.
+    bool SaveWeatherLocation(double latitude, double longitude, const std::string& city,
+                             const std::string& country, std::string* error);
+    // Called by the weather module after an update attempt.
     bool SetWeatherStatus(const std::string& status, int64_t updated_at);
+
+    ModuleFlags GetModules();
+    bool SaveModules(const ModuleFlags& flags, std::string* error);
+    // True once the starter station was inserted; keeps the seed one-time.
+    bool ConsumeSeedFlag();
 
     std::vector<RadioStation> LoadStations();
     // Replaces the whole station list atomically after validating all entries.

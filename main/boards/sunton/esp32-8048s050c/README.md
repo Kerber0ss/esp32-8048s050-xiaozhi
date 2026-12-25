@@ -181,16 +181,17 @@ pointing at `partitions/v2/16m_sunton_avatar.csv`:
   (7.5 MiB). The voice build packs about 3.5 MiB of assets, so the smaller
   partition still fits with room to spare.
 - The new tail `avatar_data` (`data`/`nvs`, offset `0xf80000`, size
-  `0x80000` = 512 KiB, ending exactly at `0x1000000`) is a dedicated NVS
-  partition for future avatar blobs. Budget: one blob is at most 128 KiB per
-  NVS operation; 512 KiB leaves room for a working copy plus a temporary
-  copy during in-place replacement and for NVS page overhead. This is not
+  `0x80000` = 512 KiB, ending exactly at `0x1000000`) holds the user avatar
+  as one NVS blob: 320×320 RGB565, 204 800 bytes, well under the NVS blob
+  limit of 508 000 bytes. 512 KiB leaves room for the working copy, the new
+  copy during an in-place replacement and NVS page overhead. This is not
   the Wi-Fi/panel NVS partition at `0x9000` (16 KiB), which keeps its own
-  data and error handling; the avatar partition will be opened by its label.
-  Planned error behavior, not implemented yet: on a failed or missing blob
-  the device shows the built-in avatar and keeps the other settings, without
-  erasing the partition automatically; power-loss recovery will be verified
-  on the bench in the next step.
+  data and error handling; the avatar partition is opened by its label
+  (`main/avatar_storage.cc`). Error behavior: a missing, short or mismatched
+  blob falls back to the built-in avatar without erasing anything; the
+  partition is erased only when NVS itself cannot open it
+  (`ESP_ERR_NVS_NO_FREE_PAGES`, `ESP_ERR_NVS_NEW_VERSION_FOUND`). Power-loss
+  recovery still needs a bench check.
 
 The image is experimental and meant for a clean USB bench stand:
 
@@ -203,8 +204,11 @@ The image is experimental and meant for a clean USB bench stand:
   standard layout, so the usual OTA asset compatibility does not apply.
   Migration and rollback are: export the needed data, erase the flash, and
   reflash the chosen full image.
-- Nothing reads `avatar_data` yet: no runtime classes, HTTP loading, image
-  format, or panel API. Accessing the avatar blob is the next step.
+- The avatar is uploaded from the local panel (`POST /api/v1/avatar`, raw
+  320×320 RGB565) and shown after a reboot instead of the animated built-in
+  face. The browser does the crop and the colour conversion, so the device
+  stores and draws raw pixels with no image decoder. The uploaded photo is
+  static: blinking and the talking mouth belong to the built-in avatar.
 
 ## First pairing screen
 

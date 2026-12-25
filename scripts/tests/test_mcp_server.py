@@ -37,8 +37,16 @@ class McpServerTest(unittest.TestCase):
                 #include <string>
                 #include <utility>
                 #include <vector>
+                enum DeviceState { kDeviceStateIdle, kDeviceStateSpeaking };
+                enum AbortReason { kAbortReasonNone };
                 class Application {
                 public:
+                    bool aborted = false;
+                    bool stopped = false;
+                    DeviceState state = kDeviceStateIdle;
+                    DeviceState GetDeviceState() const { return state; }
+                    void AbortSpeaking(AbortReason) { aborted = true; }
+                    void StopListening() { stopped = true; }
                     std::vector<std::function<void()>> pending;
                     static Application& GetInstance() {
                         static Application app;
@@ -128,6 +136,47 @@ class McpServerTest(unittest.TestCase):
                     }
                 };
             ''',
+            "radio_stubs.cc": r'''
+#include "radio/radio_player.h"
+#include "radio/radio_search.h"
+#include "weather/weather_service.h"
+#include "panel/panel_storage.h"
+
+// The dispatcher test only needs the tool table to link; the radio, weather
+// and catalog implementations are exercised on the device and in their own
+// host tests.
+namespace radio {
+RadioPlayer& RadioPlayer::GetInstance() {
+    static RadioPlayer player;
+    return player;
+}
+bool RadioPlayer::Play(const panel::RadioStation&, std::string*) { return false; }
+void RadioPlayer::Stop() {}
+Status RadioPlayer::GetStatus() { return {}; }
+bool Search(const std::string&, int, std::vector<Candidate>*, std::string*) { return false; }
+bool ResolveCandidate(const std::string&, panel::RadioStation*, std::string*) { return false; }
+}  // namespace radio
+
+namespace panel {
+PanelStorage& PanelStorage::GetInstance() {
+    static PanelStorage storage;
+    return storage;
+}
+std::vector<RadioStation> PanelStorage::LoadStations() { return {}; }
+bool PanelStorage::SaveStations(const std::vector<RadioStation>&, std::string*) { return true; }
+}  // namespace panel
+
+namespace weather {
+bool SearchCity(const std::string&, std::vector<City>*, std::string*) { return false; }
+bool ResolveCity(const std::string&, City*, std::string*) { return false; }
+bool UseCity(const City&, std::string*) { return false; }
+bool HasLocation() { return false; }
+bool Refresh(std::string*) { return false; }
+Report GetReport() { return {}; }
+bool ForecastFor(const std::string&, Report*, std::string*) { return false; }
+std::string City::label() const { return name; }
+}  // namespace weather
+''',
             "display.h": "",
             "lvgl_image.h": "",
             "lvgl_theme.h": "",
@@ -226,6 +275,7 @@ class McpServerTest(unittest.TestCase):
                         "-include", str(build / "platform.h"), str(driver),
                         str(ROOT / "main/mcp_server.cc"),
                         str(ROOT / "main/boards/common/press_to_talk_mcp_tool.cc"),
+                        str(build / "radio_stubs.cc"),
                         *libs, "-o", str(cls.executable)],
             capture_output=True, text=True,
         )

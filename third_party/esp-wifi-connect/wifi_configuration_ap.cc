@@ -90,28 +90,15 @@ void WifiConfigurationAp::Start()
                                                         &instance_got_ip_));
 
     StartAccessPoint();
+
+    // Scan once, synchronously, before the portal serves anything. An async
+    // scan started while the phone is already on the AP switches the radio off
+    // the AP channel for seconds: ping 192.168.4.1 shows 100-1500 ms spikes and
+    // dropped frames, and the portal looks frozen. Blocking here costs a few
+    // seconds of boot and keeps the AP channel stable afterwards.
+    esp_wifi_scan_start(nullptr, true);
+
     StartWebServer();
-    
-    // Start scan immediately
-    esp_wifi_scan_start(nullptr, false);
-    // Setup periodic WiFi scan timer.
-    // skip_unhandled_events = false so the timer can wake the CPU from light
-    // sleep on its own; otherwise the AP-mode scan list would stop refreshing
-    // whenever the user paused interacting with the config web UI. See
-    // esp_timer_get_next_alarm_for_wake_up in components/esp_timer/src/esp_timer.c.
-    esp_timer_create_args_t timer_args = {
-        .callback = [](void* arg) {
-            auto* self = static_cast<WifiConfigurationAp*>(arg);
-            if (!self->is_connecting_) {
-                esp_wifi_scan_start(nullptr, false);
-            }
-        },
-        .arg = this,
-        .dispatch_method = ESP_TIMER_TASK,
-        .name = "wifi_scan_timer",
-        .skip_unhandled_events = false
-    };
-    ESP_ERROR_CHECK(esp_timer_create(&timer_args, &scan_timer_));
 }
 
 std::string WifiConfigurationAp::GetSsid()
@@ -256,6 +243,7 @@ void WifiConfigurationAp::StartWebServer()
         .uri = "/",
         .method = HTTP_GET,
         .handler = [](httpd_req_t *req) -> esp_err_t {
+            ESP_LOGI(TAG, "Portal: GET /");
             httpd_resp_set_hdr(req, "Connection", "close");
             httpd_resp_send(req, index_html_start, strlen(index_html_start));
             return ESP_OK;
@@ -791,6 +779,7 @@ void WifiConfigurationAp::StartWebServer()
         .uri = "/*",
         .method = HTTP_GET,
         .handler = [](httpd_req_t *req) -> esp_err_t {
+            ESP_LOGI(TAG, "Portal: GET %s", req->uri);
             httpd_resp_set_type(req, "text/html");
             httpd_resp_set_hdr(req, "Connection", "close");
             httpd_resp_send(req, index_html_start, strlen(index_html_start));
