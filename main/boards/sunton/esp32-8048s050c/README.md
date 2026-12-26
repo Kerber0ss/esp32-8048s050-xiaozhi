@@ -158,6 +158,19 @@ panel and its wake-word API were verified on the physical board. The web panel
 does not expose the pairing code; it is shown on the device display only
 (see below).
 
+## Radar
+
+The radar button uses the NEPTUN map embedded by HA, independently of HA
+credentials. Configure the local build in ignored `main/radar/local_endpoint.h`
+with `#define RADAR_STATE_URL "https://your-map-host/api/state"`. Without
+that setting there is no network request. The server must provide the same
+regions, districts, targets, generatedAt and sources fields as the map.
+Regenerate the compact geometry with
+`python3 scripts/radar_geometry.py ukraine.geojson > main/radar/geometry.inc`
+using Pillow and the corresponding map's `/ukraine.geojson`.
+Data attribution [NEPTUN](https://neptun.in.ua/). Approximate display only.
+Use official alerts for safety.
+
 ## Touch settings and local music
 
 The settings page adjusts volume and backlight in five-point steps and
@@ -167,7 +180,7 @@ keyboard for a 2.4 GHz SSID and password. Cycle through saved networks with
 «Сохранённые». Leaving the password blank reuses an existing credential or
 selects an open network for a new SSID. Saving reboots and prefers that SSID.
 
-The music note opens a separate MP3 page. SD is deliberately **disabled**.
+Radio opens on page 1. The MP3 button switches to page 2 and Radio goes back. SD is deliberately **disabled**.
 GPIO11–13 remain dedicated to INMP441. No SPI probe, filesystem mount or
 74HC4053N control is present. The future storage provider in
 `main/radio/mp3_library.h` must own hardware arbitration, mount lifetime,

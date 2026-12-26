@@ -14,6 +14,7 @@
 #include "home_assistant/ha_client.h"
 #include "lvgl_theme.h"
 #include "panel/panel_storage.h"
+#include "radar/service.h"
 #include "radio/mp3_library.h"
 #include "radio/radio_player.h"
 #include "weather/weather_service.h"
@@ -421,6 +422,7 @@ public:
             return;
         }
         ApplyChromeLocked();
+        UpdateRailLocked();
     }
 
     // The reply is spoken; the reference screen has no subtitle, so the chat
@@ -535,7 +537,7 @@ private:
     lv_obj_t* page_home_ = nullptr;
     lv_obj_t* page_settings_ = nullptr;
     lv_obj_t* avatar_card_ = nullptr;
-    int page_index_ = 0;  // 0 chat, 1 radio, 2 Home Assistant, 3 settings, 4 music
+    int page_index_ = 0;  // 0 chat, 1 radio, 2 Home Assistant, 3 settings, 4 radar, 5 local music
     // Top status strip additions (the base class owns the clock and the icons).
     lv_obj_t* volume_icon_ = nullptr;
     lv_obj_t* volume_label_ = nullptr;
@@ -1141,6 +1143,7 @@ private:
         CreateHomePageLocked();
         CreateSettingsPageLocked();
         CreateMusicPageLocked();
+        CreateRadarLocked();
         CreateRailLocked();
         ShowPageLocked(page_index_);
     }
@@ -1160,8 +1163,7 @@ private:
                               LV_FLEX_ALIGN_CENTER);
         lv_obj_remove_flag(rail_box_, LV_OBJ_FLAG_SCROLLABLE);
         static const char* kIcons[5] = {MATERIAL_SYMBOLS_ROBOT_2, MATERIAL_SYMBOLS_HEADPHONES,
-                                        MATERIAL_SYMBOLS_HOME, MATERIAL_SYMBOLS_SETTINGS,
-                                        MATERIAL_SYMBOLS_MUSIC_NOTE};
+                                        MATERIAL_SYMBOLS_HOME, MATERIAL_SYMBOLS_SETTINGS, nullptr};
         for (int i = 0; i < 5; ++i) {
             auto* button = lv_obj_create(rail_box_);
             if (button == nullptr) {
@@ -1178,7 +1180,12 @@ private:
             lv_obj_set_style_border_color(button, LineColor(), 0);
             lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE);
-            rail_icons_[i] = MakeLabel(button, kIcons[i], IconFont(), kMutedHex);
+            rail_icons_[i] = i == 4 ? lv_canvas_create(button)
+                                    : MakeLabel(button, kIcons[i], IconFont(), kMutedHex);
+            if (i == 4 && rail_icons_[i]) {
+                lv_canvas_set_buffer(rail_icons_[i], radar_icon_, 31, 31, LV_COLOR_FORMAT_RGB565);
+                lv_obj_remove_flag(rail_icons_[i], LV_OBJ_FLAG_CLICKABLE);
+            }
             if (rail_icons_[i] != nullptr) {
                 lv_obj_center(rail_icons_[i]);
             }
@@ -1188,7 +1195,7 @@ private:
         }
     }
 
-    // The MP3 page remains visible while the SD interface is disabled.
+    alignas(4) uint16_t radar_icon_[31 * 31]{};
     void UpdateRailLocked() {
         const bool radio_enabled = modules_.radio_widget && modules_.radio;
         for (int i = 0; i < 5; ++i) {
@@ -1203,7 +1210,7 @@ private:
                 visible = modules_.home_assistant;
             }
             SetWidgetVisible(rail_buttons_[i], visible);
-            const bool active = i == page_index_;
+            const bool active = i == page_index_ || (i == 1 && page_index_ == 5);
             lv_obj_set_style_border_width(rail_buttons_[i], active ? 2 : 1, 0);
             lv_obj_set_style_border_color(rail_buttons_[i], active ? AccentColor() : LineColor(),
                                           0);
@@ -1214,7 +1221,17 @@ private:
             lv_obj_set_style_shadow_opa(rail_buttons_[i], active ? LV_OPA_50 : LV_OPA_TRANSP, 0);
             const uint32_t icon_color = active ? kAccentHex : kMutedHex;
             if (rail_icons_[i] != nullptr) {
-                lv_obj_set_style_text_color(rail_icons_[i], lv_color_hex(icon_color), 0);
+                if (i == 4) {
+                    bool light = GetTheme() && GetTheme()->name() == "light";
+                    auto color = [light](uint32_t hex) {
+                        auto c = lv_color_hex(hex);
+                        return lv_color_to_u16(light ? LightPalette(nullptr, c, 255) : c);
+                    };
+                    radar::RadarIcon(radar_icon_, color(active ? kAccentDeepHex : kPanelHex),
+                                     color(icon_color));
+                    lv_obj_invalidate(rail_icons_[i]);
+                } else
+                    lv_obj_set_style_text_color(rail_icons_[i], lv_color_hex(icon_color), 0);
             }
         }
     }
@@ -1222,18 +1239,27 @@ private:
     void ShowPageLocked(int index) {
         const bool radio_enabled = modules_.radio_widget && modules_.radio;
         const bool ha_enabled = modules_.home_assistant;
-        if ((index == 1 && !radio_enabled) || (index == 2 && !ha_enabled)) {
+        if (((index == 1 || index == 5) && !radio_enabled) || (index == 2 && !ha_enabled)) {
             index = 0;
         }
         if (index != 3) {
             CloseWifiLocked();
             DisarmReboot();
         }
-        if (index != 4)
+        if (index != 5)
             start_selected_ = false;
         page_index_ = index;
-        SetWidgetVisible(page_music_, index == 4);
+        SetWidgetVisible(page_radar_, index == 4);
         if (index == 4)
+            RefreshRadarLocked();
+        else if (map_canvas_) {
+            lv_obj_delete(map_canvas_);
+            map_canvas_ = nullptr;
+            heap_caps_free(map_pixels_);
+            map_pixels_ = nullptr;
+        }
+        SetWidgetVisible(page_music_, index == 5);
+        if (index == 5)
             RefreshMusicLocked();
         if (index == 3)
             RefreshSettingsLocked();
@@ -1405,7 +1431,8 @@ private:
             lv_obj_set_flex_flow(player, LV_FLEX_FLOW_COLUMN);
             lv_obj_set_style_pad_row(player, 8, 0);
             lv_obj_set_style_pad_all(player, 18, 0);
-            MakeLabel(player, "РАДИО", BodyFont(), kAccentHex);
+            MakeLabel(player, "РАДИО   1 / 2", BodyFont(), kAccentHex);
+            Control(page_radio_, "MP3  >", kRadioPlayerWidth - 128, 5, 115, OnRailClicked, 5);
             radio_now_ = MakeLabel(player, "Радио", TitleFont(), kTextHex);
             if (radio_now_ != nullptr) {
                 lv_obj_set_width(radio_now_, lv_pct(100));
@@ -1921,6 +1948,76 @@ private:
             reboot_label_ = lv_obj_get_child(reboot, 0);
     }
 
+    lv_obj_t *page_radar_ = nullptr, *map_canvas_ = nullptr, *radar_status_ = nullptr,
+             *radar_stats_ = nullptr;
+    uint16_t* map_pixels_ = nullptr;
+    radar::Frame radar_frame_{};
+    unsigned last_map_serial_ = 0;
+    bool had_alerts_ = false, had_targets_ = false;
+
+    void CreateRadarLocked() {
+        page_radar_ = MakeCard(lv_screen_active(), kContentX, kContentY, 694, kContentHeight);
+        if (!page_radar_)
+            return;
+        lv_obj_set_style_pad_all(page_radar_, 0, 0);
+        auto label = [&](const char* text, int x, int y, uint32_t color) {
+            auto* l = MakeLabel(page_radar_, text, BodyFont(), color);
+            if (l)
+                lv_obj_set_pos(l, x, y);
+            return l;
+        };
+        label("РАДАР", 568, 16, kAccentHex);
+        label("Украина", 568, 42, kTextHex);
+        radar_status_ = label("", 568, 85, kTextHex);
+        radar_stats_ = label("", 568, 178, kMutedHex);
+        label("NEPTUN", 568, 336, kAccentHex);
+        label("neptun.in.ua", 568, 362, kMutedHex);
+        label("Данные приблизительные. Следите за официальными оповещениями.", 12, 385, kMutedHex);
+    }
+
+    void RefreshRadarLocked() {
+        if (!page_radar_ || !radar_status_ || !radar_stats_)
+            return;
+        bool initial = !map_canvas_;
+        if (initial) {
+            map_pixels_ = static_cast<uint16_t*>(heap_caps_malloc(
+                radar::Width * radar::Height * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (map_pixels_)
+                map_canvas_ = lv_canvas_create(page_radar_);
+            if (!map_canvas_) {
+                heap_caps_free(map_pixels_);
+                map_pixels_ = nullptr;
+                lv_label_set_text(radar_status_, "Нет памяти");
+                return;
+            }
+            lv_canvas_set_buffer(map_canvas_, map_pixels_, radar::Width, radar::Height,
+                                 LV_COLOR_FORMAT_RGB565);
+            lv_obj_set_pos(map_canvas_, 5, 4);
+        }
+        radar::Poll(radar_frame_);
+        const auto& data = radar_frame_.data;
+        auto age = esp_timer_get_time() / 1000 - radar_frame_.received;
+        bool alerts = data.valid && age < data.alerts_ms;
+        bool targets = data.valid && age < data.targets_ms;
+        if (!initial && last_map_serial_ == radar_frame_.serial && alerts == had_alerts_ &&
+            targets == had_targets_)
+            return;
+        last_map_serial_ = radar_frame_.serial;
+        had_alerts_ = alerts;
+        had_targets_ = targets;
+        radar::Paint(map_pixels_, data, alerts, targets);
+        lv_obj_invalidate(map_canvas_);
+        lv_label_set_text(radar_status_, !last_map_serial_ ? "Загрузка..."
+                                         : !data.valid     ? "Нет связи"
+                                         : !alerts         ? "Тревоги:\nнет данных"
+                                                           : "Тревоги:\nесть данные");
+        if (targets)
+            lv_label_set_text_fmt(radar_stats_, "На карте: %d\nБез точки: %d\nПропуск: %d", data.n,
+                                  data.area, data.skipped);
+        else
+            lv_label_set_text(radar_stats_, "Цели:\nнет данных");
+    }
+
     lv_obj_t* page_music_ = nullptr;
     lv_obj_t* music_list_ = nullptr;
     lv_obj_t* music_title_ = nullptr;
@@ -1990,10 +2087,11 @@ private:
         if (!page_music_)
             return;
         lv_obj_set_style_pad_all(page_music_, 0, 0);
-        lv_obj_set_pos(MakeLabel(page_music_, "MP3", TitleFont(), kTextHex), 22, 16);
+        Control(page_music_, "<  Радио", 14, 10, 118, OnRailClicked, 1);
+        lv_obj_set_pos(MakeLabel(page_music_, "MP3   2 / 2", BodyFont(), kAccentHex), 148, 22);
         music_folder_ = MakeLabel(page_music_, "SD /", BodyFont(), kMutedHex);
-        lv_obj_set_pos(music_folder_, 122, 22);
-        lv_obj_set_width(music_folder_, 375);
+        lv_obj_set_pos(music_folder_, 260, 22);
+        lv_obj_set_width(music_folder_, 246);
         lv_label_set_long_mode(music_folder_, LV_LABEL_LONG_DOT);
         music_buttons_[0] = Control(page_music_, "Вверх", 521, 10, 150, OnMusic, 0);
         music_list_ = MakeCard(page_music_, 18, 74, 655, 212, kPanelAltHex);
@@ -2608,6 +2706,8 @@ private:
             }
         }
         if (page_index_ == 4)
+            RefreshRadarLocked();
+        if (page_index_ == 5)
             RefreshMusicLocked();
         if (page_index_ == 3) {
             if (reboot_armed_ && lv_tick_elaps(reboot_at_) > 5000)
