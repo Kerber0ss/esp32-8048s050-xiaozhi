@@ -2,7 +2,6 @@
 
 import os
 import pathlib
-import re
 import shlex
 import shutil
 import subprocess
@@ -223,12 +222,11 @@ class RadioQueryTests(unittest.TestCase):
 class RadioWiringTests(unittest.TestCase):
     def test_panel_registers_the_playback_endpoints_within_its_handler_limit(self):
         server = PANEL_SERVER.read_text()
-        table = server[server.index("const HandlerEntry kHandlers[]") :]
-        entries = len(re.findall(r'\{"[^"]+", HTTP_', table))
-        limit = int(re.search(r"config\.max_uri_handlers = (\d+);", server).group(1))
-        self.assertLessEqual(entries, limit, "handler table exceeds max_uri_handlers")
-        for path in ("/api/v1/radio/playback", "/api/v1/radio/play", "/api/v1/radio/stop"):
-            self.assertIn('"' + path + '"', server)
+        table = server.split("const HandlerEntry kHandlers[] = {", 1)[1].split("};", 1)[0]
+        self.assertIn("config.max_uri_handlers = sizeof(kHandlers) / sizeof(kHandlers[0]);", server)
+        for path in ("/api/v1/radio/playback", "/api/v1/radio/play", "/api/v1/radio/stop",
+                     "/api/v1/home-assistant/entities", "/api/v1/home-assistant/dashboard"):
+            self.assertIn('"' + path + '"', table)
 
     def test_panel_ui_drives_the_playback_api(self):
         ui = PANEL_UI.read_text()
@@ -275,9 +273,9 @@ class RadioWiringTests(unittest.TestCase):
     def test_home_assistant_page_has_entities_and_toggle(self):
         board = (ROOT / "main/boards/sunton/esp32-8048s050c/sunton_voice_board.cc").read_text()
         self.assertIn("RefreshHaPageLocked", board)
-        self.assertIn("ha::Toggle", board)
+        self.assertIn("ha::RefreshAsync(entity_id)", board)
         client = (ROOT / "main/home_assistant/ha_client.cc").read_text()
-        self.assertIn("/api/states", client)
+        self.assertIn('Request("/api/template"', client)
         self.assertIn("/api/services/", client)
         self.assertIn('"home_assistant/ha_client.cc"', (ROOT / "main/CMakeLists.txt").read_text())
 

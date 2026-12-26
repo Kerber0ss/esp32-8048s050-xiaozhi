@@ -10,3 +10,5 @@ portal usable on the ESP32-S3:
 - do not rescan Wi-Fi periodically while the config AP is active (scanning in
   APSTA mode stalled the AP and caused packet loss for seconds);
 - pin the configuration AP to channel 6.
+- Prefer the selected default SSID, keeping signal order within each group.
+  Scan all channels when the new default has no known channel.

@@ -8,12 +8,12 @@
 #include "application.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
-#include "avatar_storage.h"
 #include "backlight.h"
 #include "board.h"
 #include "cjson_utils.h"
 #include "device_clock.h"
 #include "display.h"
+#include "home_assistant/ha_client.h"
 #include "radio/radio_player.h"
 #include "radio/radio_quality.h"
 #include "radio/radio_search.h"
@@ -488,7 +488,7 @@ esp_err_t HandlePutSettings(httpd_req_t* req) {
         if (!PanelStorage::GetInstance().SaveModules(flags, &error)) {
             return SendError(req, "500 Internal Server Error", error);
         }
-        if (!flags.radio) {
+        if (!flags.radio && !radio::RadioPlayer::GetInstance().GetMusicStatus().local) {
             radio::RadioPlayer::GetInstance().Stop();
         }
     }
@@ -672,6 +672,7 @@ esp_err_t HandlePutHa(httpd_req_t* req) {
     if (!PanelStorage::GetInstance().SaveHomeAssistant(url, token, &error)) {
         return SendError(req, "400 Bad Request", error);
     }
+    ha::Invalidate();
     CJsonUniquePtr root(BuildHaJson());
     if (!root) {
         return SendError(req, "500 Internal Server Error", "недостаточно памяти");
@@ -684,8 +685,8 @@ esp_err_t HandleTestHa(httpd_req_t* req) {
         return SendError(req, "400 Bad Request", "модуль Home Assistant выключен в панели");
     }
     auto& storage = PanelStorage::GetInstance();
-    HomeAssistantConfig config = storage.GetHomeAssistant();
-    std::string token = storage.GetHomeAssistantToken();
+    std::string token;
+    HomeAssistantConfig config = storage.GetHomeAssistant(&token);
 
     CJsonUniquePtr root(cJSON_CreateObject());
     if (!root) {
@@ -748,6 +749,67 @@ esp_err_t HandleTestHa(httpd_req_t* req) {
         message = "доступ запрещён";
     }
     return result(ok, status_code, message);
+}
+
+esp_err_t HandleHaCatalog(httpd_req_t* req) {
+    std::string error;
+    CJsonUniquePtr body(ParseJsonBody(req, error));
+    auto offset = cJSON_GetObjectItemCaseSensitive(body.get(), "offset");
+    if (!cJSON_IsNumber(offset) || offset->valuedouble != offset->valueint ||
+        offset->valueint < 0 || offset->valueint > 100000) {
+        return SendError(req, "400 Bad Request", "Неверное смещение");
+    }
+    auto rows = ha::Catalog(offset->valueint, error);
+    if (!rows)
+        return SendError(req, "502 Bad Gateway", error);
+    return SendJson(req, rows.get());
+}
+
+esp_err_t HandleHaPreview(httpd_req_t* req) {
+    std::string status;
+    if (!PanelStorage::GetInstance().GetModules().home_assistant)
+        return SendError(req, "400 Bad Request", "Модуль HA выключен");
+    if (req->method == HTTP_POST)
+        ha::RefreshAsync();
+    auto entities = ha::GetCachedEntities(status);
+    CJsonUniquePtr root(cJSON_CreateArray());
+    if (!root)
+        return SendError(req, "500 Internal Server Error", "Недостаточно памяти");
+    for (const auto& entity : entities) {
+        auto* item = cJSON_CreateObject();
+        if (!item)
+            return SendError(req, "500 Internal Server Error", "Недостаточно памяти");
+        cJSON_AddItemToArray(root.get(), item);
+        cJSON_AddStringToObject(item, "id", entity.entity_id.c_str());
+        cJSON_AddStringToObject(item, "name", entity.name.c_str());
+        cJSON_AddStringToObject(item, "state", entity.state.c_str());
+    }
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandleHaDashboard(httpd_req_t* req) {
+    auto& storage = PanelStorage::GetInstance();
+    std::string error;
+    if (req->method == HTTP_GET) {
+        CJsonUniquePtr cards(cJSON_Parse(storage.GetHaDashboard().c_str()));
+        if (!ha::ValidateDashboard(cards.get(), error))
+            return SendError(req, "500 Internal Server Error", error);
+        return SendJson(req, cards.get());
+    }
+    if (!storage.GetModules().home_assistant)
+        return SendError(req, "400 Bad Request", "Модуль HA выключен");
+    CJsonUniquePtr cards(ParseJsonBody(req, error));
+    if (!ha::ValidateDashboard(cards.get(), error))
+        return SendError(req, "400 Bad Request", error);
+    CJsonStringUniquePtr json(cJSON_PrintUnformatted(cards.get()));
+    if (!json || strlen(json.get()) > 3500)
+        return SendError(req, "400 Bad Request",
+                         "Сократите список или подписи (максимум 3500 байт)");
+    if (!storage.SaveHaDashboard(json.get(), &error))
+        return SendError(req, "500 Internal Server Error", error);
+    ha::Invalidate();
+    ha::RefreshAsync();
+    return SendJson(req, cards.get());
 }
 
 // ---- radio endpoints ----
@@ -1422,7 +1484,8 @@ esp_err_t HandleSearchRadio(httpd_req_t* req) {
 }
 
 esp_err_t HandleStopRadio(httpd_req_t* req) {
-    radio::RadioPlayer::GetInstance().Stop();
+    if (!radio::RadioPlayer::GetInstance().GetMusicStatus().local)
+        radio::RadioPlayer::GetInstance().Stop();
     return SendPlayback(req);
 }
 
@@ -1446,88 +1509,6 @@ esp_err_t HandleResetWifi(httpd_req_t* req) {
         Application::GetInstance().Reboot();
     });
     return sent;
-}
-
-// ---- avatar endpoints ----
-
-esp_err_t HandleGetAvatar(httpd_req_t* req) {
-    const avatar::Info info = avatar::GetInfo();
-    CJsonUniquePtr root(cJSON_CreateObject());
-    if (!root) {
-        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
-    }
-    cJSON_AddBoolToObject(root.get(), "supported", info.supported);
-    cJSON_AddBoolToObject(root.get(), "stored", info.stored);
-    cJSON_AddNumberToObject(root.get(), "width", info.width);
-    cJSON_AddNumberToObject(root.get(), "height", info.height);
-    cJSON_AddNumberToObject(root.get(), "bytes", static_cast<double>(info.bytes));
-    return SendJson(req, root.get());
-}
-
-// The browser converts the photo to the same RGB565 canvas as the built-in
-// avatar, so the device stores and draws raw pixels without an image decoder.
-esp_err_t HandlePutAvatar(httpd_req_t* req) {
-    if (req->content_len != static_cast<int>(avatar::kPixelBytes)) {
-        return SendError(req, "400 Bad Request",
-                         "ожидается изображение 320×320 RGB565 (204 800 байт)");
-    }
-    std::string content_type;
-    if (ReadHeader(req, "Content-Type", content_type) && !content_type.empty() &&
-        content_type != "application/octet-stream") {
-        return SendError(req, "400 Bad Request", "ожидается application/octet-stream");
-    }
-    auto* body = static_cast<uint8_t*>(heap_caps_malloc(avatar::kPixelBytes, MALLOC_CAP_SPIRAM));
-    if (body == nullptr) {
-        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
-    }
-    size_t received = 0;
-    size_t timeouts = 0;
-    bool read_ok = true;
-    while (received < avatar::kPixelBytes) {
-        int result = httpd_req_recv(req, reinterpret_cast<char*>(body + received),
-                                    avatar::kPixelBytes - received);
-        if (result == HTTPD_SOCK_ERR_TIMEOUT && timeouts++ < kMaxRequestAttempts) {
-            continue;
-        }
-        if (result <= 0) {
-            read_ok = false;
-            break;
-        }
-        received += static_cast<size_t>(result);
-    }
-    std::string error;
-    const bool saved = read_ok && avatar::Save(body, avatar::kPixelBytes, &error);
-    heap_caps_free(body);
-    if (!read_ok) {
-        return SendError(req, "400 Bad Request", "не удалось прочитать тело запроса");
-    }
-    if (!saved) {
-        return SendError(req, "400 Bad Request", error);
-    }
-    CJsonUniquePtr root(cJSON_CreateObject());
-    if (!root) {
-        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
-    }
-    cJSON_AddBoolToObject(root.get(), "ok", true);
-    cJSON_AddBoolToObject(root.get(), "restart_required", true);
-    return SendJson(req, root.get());
-}
-
-esp_err_t HandleDeleteAvatar(httpd_req_t* req) {
-    if (!avatar::Clear()) {
-        const avatar::Info info = avatar::GetInfo();
-        if (!info.supported) {
-            return SendError(req, "400 Bad Request", "нет раздела avatar_data в этой разметке");
-        }
-        return SendError(req, "500 Internal Server Error", "не удалось стереть аватар");
-    }
-    CJsonUniquePtr root(cJSON_CreateObject());
-    if (!root) {
-        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
-    }
-    cJSON_AddBoolToObject(root.get(), "ok", true);
-    cJSON_AddBoolToObject(root.get(), "restart_required", true);
-    return SendJson(req, root.get());
 }
 
 template <esp_err_t (*Handler)(httpd_req_t*)>
@@ -1554,6 +1535,11 @@ const HandlerEntry kHandlers[] = {
     {"/api/v1/home-assistant", HTTP_GET, HandleGetHa},
     {"/api/v1/home-assistant", HTTP_PUT, Guarded<HandlePutHa>},
     {"/api/v1/home-assistant/test", HTTP_POST, Guarded<HandleTestHa>},
+    {"/api/v1/home-assistant/entities", HTTP_POST, Guarded<HandleHaCatalog>},
+    {"/api/v1/home-assistant/preview", HTTP_POST, Guarded<HandleHaPreview>},
+    {"/api/v1/home-assistant/preview", HTTP_GET, HandleHaPreview},
+    {"/api/v1/home-assistant/dashboard", HTTP_GET, HandleHaDashboard},
+    {"/api/v1/home-assistant/dashboard", HTTP_PUT, Guarded<HandleHaDashboard>},
     {"/api/v1/radio", HTTP_GET, HandleGetRadio},
     {"/api/v1/radio/export", HTTP_GET, HandleExportRadio},
     {"/api/v1/radio/stations", HTTP_POST, Guarded<HandleCreateStation>},
@@ -1573,9 +1559,6 @@ const HandlerEntry kHandlers[] = {
     {"/api/v1/radio/play", HTTP_POST, Guarded<HandleStartRadio>},
     {"/api/v1/radio/stop", HTTP_POST, Guarded<HandleStopRadio>},
     {"/api/v1/radio/search", HTTP_POST, Guarded<HandleSearchRadio>},
-    {"/api/v1/avatar", HTTP_GET, HandleGetAvatar},
-    {"/api/v1/avatar", HTTP_POST, Guarded<HandlePutAvatar>},
-    {"/api/v1/avatar", HTTP_DELETE, Guarded<HandleDeleteAvatar>},
 };
 
 }  // namespace
@@ -1597,7 +1580,7 @@ void PanelServer::Start() {
     }
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = 80;
-    config.max_uri_handlers = 32;
+    config.max_uri_handlers = sizeof(kHandlers) / sizeof(kHandlers[0]);
     config.stack_size = 8192;
     config.max_open_sockets = 4;
     config.lru_purge_enable = true;

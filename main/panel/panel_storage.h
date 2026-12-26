@@ -52,12 +52,13 @@ class PanelStorage {
 public:
     static PanelStorage& GetInstance();
 
-    HomeAssistantConfig GetHomeAssistant();
+    HomeAssistantConfig GetHomeAssistant(std::string* secret = nullptr);
     // Clears the token when token is an empty string. std::nullopt keeps the
     // current value. Both values are validated before anything is written.
     bool SaveHomeAssistant(const std::optional<std::string>& url,
                            const std::optional<std::string>& token, std::string* error);
-    std::string GetHomeAssistantToken();  // internal use only (connection test)
+    std::string GetHaDashboard();
+    bool SaveHaDashboard(const std::string& json, std::string* error);
 
     WeatherConfig GetWeather();
     bool SaveWeather(const std::optional<std::string>& source,

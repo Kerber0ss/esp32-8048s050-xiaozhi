@@ -6,14 +6,15 @@
 #include "sunton_audio_codec.h"
 #include "wifi_board.h"
 
+#include <ssid_manager.h>
 #include "application.h"
 #include "assets/lang_config.h"
-#include "avatar_storage.h"
 #include "backlight.h"
 #include "display/lcd_display.h"
 #include "home_assistant/ha_client.h"
 #include "lvgl_theme.h"
 #include "panel/panel_storage.h"
+#include "radio/mp3_library.h"
 #include "radio/radio_player.h"
 #include "weather/weather_service.h"
 
@@ -40,6 +41,8 @@
 #include <wifi_manager.h>
 
 // Extra font sizes from the xiaozhi-fonts component (compiled unconditionally).
+LV_FONT_DECLARE(sun_extra_16);
+LV_FONT_DECLARE(sun_extra_30);
 LV_FONT_DECLARE(font_noto_sans_basic_16_4);
 LV_FONT_DECLARE(font_noto_sans_basic_30_4);
 LV_FONT_DECLARE(font_material_symbols_20_4);
@@ -131,7 +134,7 @@ constexpr int kTopBarHeight = 46;
 constexpr int kRailX = 8;
 constexpr int kRailY = 54;
 constexpr int kRailWidth = 78;
-constexpr int kRailButtonHeight = 86;
+constexpr int kRailButtonHeight = 74;
 constexpr int kRailGap = 10;
 constexpr int kContentX = kRailX + kRailWidth + 12;  // 98
 constexpr int kContentY = 54;
@@ -426,7 +429,7 @@ public:
     // text from the base class is deliberately dropped. The recognised user
     // text is still inspected for direct face requests ("покажи злость").
     void SetChatMessage(const char* role, const char* content) override {
-        if (!avatar_active_ || !builtin_avatar_) {
+        if (!avatar_active_) {
             return;
         }
         if (role == nullptr) {
@@ -455,13 +458,7 @@ public:
     }
 
     bool SetEmotion(const char* emotion) override {
-        if (!avatar_active_ || !builtin_avatar_) {
-            if (avatar_active_) {
-                // A stored user photo is a still portrait: the neutral face is
-                // the only expression it can show.
-                return emotion != nullptr &&
-                       (strcmp(emotion, "neutral") == 0 || strcmp(emotion, "robot_2") == 0);
-            }
+        if (!avatar_active_) {
             return LcdDisplay::SetEmotion(emotion);
         }
         DisplayLockGuard lock(this);
@@ -533,14 +530,14 @@ private:
     lv_obj_t* pairing_screen_ = nullptr;  // Child of the screen; valid under the lock only
     lv_obj_t* pairing_code_label_ = nullptr;
     lv_obj_t* rail_box_ = nullptr;
-    lv_obj_t* rail_buttons_[4] = {};
-    lv_obj_t* rail_icons_[4] = {};
+    lv_obj_t* rail_buttons_[5] = {};
+    lv_obj_t* rail_icons_[5] = {};
     lv_obj_t* page_chat_ = nullptr;
     lv_obj_t* page_radio_ = nullptr;
     lv_obj_t* page_home_ = nullptr;
     lv_obj_t* page_settings_ = nullptr;
     lv_obj_t* avatar_card_ = nullptr;
-    int page_index_ = 0;  // 0 chat, 1 radio, 2 Home Assistant, 3 settings
+    int page_index_ = 0;  // 0 chat, 1 radio, 2 Home Assistant, 3 settings, 4 music
     // Top status strip additions (the base class owns the clock and the icons).
     lv_obj_t* volume_icon_ = nullptr;
     lv_obj_t* volume_label_ = nullptr;
@@ -565,6 +562,10 @@ private:
     lv_obj_t* spectrum_bars_[kSpectrumBars] = {};
     // Home Assistant page.
     lv_obj_t* ha_rows_ = nullptr;
+    lv_obj_t* ha_title_ = nullptr;
+    lv_obj_t* ha_prev_ = nullptr;
+    lv_obj_t* ha_next_ = nullptr;
+    lv_obj_t* ha_number_ = nullptr;
     lv_obj_t* ha_status_ = nullptr;
     // Settings page.
     lv_obj_t* settings_volume_ = nullptr;
@@ -572,6 +573,7 @@ private:
     lv_obj_t* settings_ip_ = nullptr;
     lv_obj_t* settings_panel_ = nullptr;
     std::string settings_signature_;
+    unsigned ha_ticks_ = 0;
     std::string ha_signature_;
     std::vector<ha::Entity> ha_entities_;
     panel::WeatherConfig weather_config_cache_;
@@ -610,7 +612,6 @@ private:
     bool emotion_async_scheduled_ = false;
     bool reply_emotion_set_ = false;
     uint32_t local_hold_until_ = 0;
-    bool builtin_avatar_ = false;
     lv_timer_t* avatar_timer_ = nullptr;
     bool avatar_active_ = false;
     // Animation state; only the LVGL task (the timer callback) touches these.
@@ -657,47 +658,6 @@ private:
         pairing_screen_ = panel;
     }
 
-    // The uploaded photo is a static portrait: the blink and mouth patches are
-    // cut for the built-in art, so they would land on the wrong pixels.
-    static void OnUserAvatarDeleted(lv_event_t* event) {
-        heap_caps_free(lv_event_get_user_data(event));
-    }
-
-    bool CreateUserAvatarLocked(uint8_t* pixels) {
-        avatar_box_ = lv_obj_create(emoji_box_);
-        if (avatar_box_ == nullptr) {
-            return false;
-        }
-        lv_obj_remove_style_all(avatar_box_);
-        lv_obj_set_size(avatar_box_, kAvatarCanvas, kAvatarCanvas);
-        lv_obj_set_pos(avatar_box_, 0, 0);
-        lv_obj_remove_flag(avatar_box_, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(avatar_box_, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(avatar_box_, OnScreenClicked, LV_EVENT_CLICKED, nullptr);
-        FillAvatarDsc(&avatar_base_dsc_, pixels, avatar::kPixelBytes, kAvatarCanvas, kAvatarCanvas,
-                      LV_COLOR_FORMAT_RGB565);
-        auto* base = lv_img_create(avatar_box_);
-        if (base == nullptr) {
-            lv_obj_del(avatar_box_);
-            avatar_box_ = nullptr;
-            return false;
-        }
-        lv_image_set_src(base, &avatar_base_dsc_);
-        lv_obj_set_pos(base, 0, 0);
-        avatar_base_ = base;
-        builtin_avatar_ = false;
-        // The image widget does not own the pixel buffer; free it with the widget.
-        lv_obj_add_event_cb(base, OnUserAvatarDeleted, LV_EVENT_DELETE, pixels);
-        avatar_active_ = true;
-        if (emoji_label_ != nullptr) {
-            lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
-        }
-        if (emoji_image_ != nullptr) {
-            lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
-        }
-        return true;
-    }
-
     void CreateAvatarLocked() {
         // A/B switch: the render-off baseline (emoji face) and the animated
         // avatar were both bench-validated healthy (wakes fire, AFE ringbuff
@@ -713,19 +673,6 @@ private:
         // avatar replaces; other styles keep the previous presentation.
         if (emoji_box_ == nullptr) {
             return;
-        }
-        // A stored user photo wins over the built-in art; any failure keeps
-        // the built-in avatar.
-        uint8_t* user_pixels = nullptr;
-        size_t user_bytes = 0;
-        if (avatar::Load(&user_pixels, &user_bytes)) {
-            if (CreateUserAvatarLocked(user_pixels)) {
-                ESP_LOGI(kTag, "User avatar enabled (%dx%d, %u bytes)", kAvatarCanvas,
-                         kAvatarCanvas, static_cast<unsigned>(user_bytes));
-                return;
-            }
-            heap_caps_free(user_pixels);
-            ESP_LOGW(kTag, "User avatar widget failed; using the built-in avatar");
         }
         if (sunton_avatar_base_rgb565_length != kAvatarBaseBytes ||
             sunton_avatar_blink_l_rgb565a8_length != kAvatarBlinkLBytes ||
@@ -778,7 +725,6 @@ private:
         lv_obj_add_flag(mouth, LV_OBJ_FLAG_HIDDEN);
 
         avatar_base_ = base;
-        builtin_avatar_ = true;
         avatar_blink_l_ = blink_l;
         avatar_blink_r_ = blink_r;
         avatar_mouth_ = mouth;
@@ -819,7 +765,7 @@ private:
     // Decodes one plate into PSRAM and shows it in place of the neutral base.
     // Runs under the display lock; a plate is one JPEG (320x320, ~20-60 ms).
     bool ShowEmotionFaceLocked(const char* id) {
-        if (!builtin_avatar_ || avatar_base_ == nullptr) {
+        if (!avatar_active_ || avatar_base_ == nullptr) {
             return false;
         }
         const EmotionPlate* plate = FindPlate(id);
@@ -872,7 +818,7 @@ private:
     }
 
     void ShowNeutralFaceLocked() {
-        if (!builtin_avatar_) {
+        if (!avatar_active_) {
             return;
         }
         if (emotion_id_.empty()) {
@@ -935,8 +881,22 @@ private:
     static lv_color_t PanelAltColor() { return lv_color_hex(kPanelAltHex); }
     static lv_color_t LineColor() { return lv_color_hex(kLineHex); }
     static lv_color_t AccentColor() { return lv_color_hex(kAccentHex); }
-    static const lv_font_t* BodyFont() { return &font_noto_sans_basic_16_4; }
-    static const lv_font_t* TitleFont() { return &font_noto_sans_basic_30_4; }
+    static const lv_font_t* BodyFont() {
+        static const auto font = [] {
+            auto copy = font_noto_sans_basic_16_4;
+            copy.fallback = &sun_extra_16;
+            return copy;
+        }();
+        return &font;
+    }
+    static const lv_font_t* TitleFont() {
+        static const auto font = [] {
+            auto copy = font_noto_sans_basic_30_4;
+            copy.fallback = &sun_extra_30;
+            return copy;
+        }();
+        return &font;
+    }
     static const lv_font_t* IconFont() { return &font_material_symbols_30_4; }
     static const lv_font_t* SmallIconFont() { return &font_material_symbols_20_4; }
 
@@ -1151,6 +1111,7 @@ private:
         CreateRadioPageLocked();
         CreateHomePageLocked();
         CreateSettingsPageLocked();
+        CreateMusicPageLocked();
         CreateRailLocked();
         ShowPageLocked(page_index_);
     }
@@ -1169,14 +1130,17 @@ private:
         lv_obj_set_flex_align(rail_box_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
                               LV_FLEX_ALIGN_CENTER);
         lv_obj_remove_flag(rail_box_, LV_OBJ_FLAG_SCROLLABLE);
-        static const char* kIcons[4] = {MATERIAL_SYMBOLS_ROBOT_2, MATERIAL_SYMBOLS_HEADPHONES,
-                                        MATERIAL_SYMBOLS_HOME, MATERIAL_SYMBOLS_SETTINGS};
-        for (int i = 0; i < 4; ++i) {
+        static const char* kIcons[5] = {MATERIAL_SYMBOLS_ROBOT_2, MATERIAL_SYMBOLS_HEADPHONES,
+                                        MATERIAL_SYMBOLS_HOME, MATERIAL_SYMBOLS_SETTINGS,
+                                        MATERIAL_SYMBOLS_MUSIC_NOTE};
+        for (int i = 0; i < 5; ++i) {
             auto* button = lv_obj_create(rail_box_);
             if (button == nullptr) {
                 break;
             }
             lv_obj_remove_style_all(button);
+            if (i == 4)
+                lv_obj_move_to_index(button, 3);
             lv_obj_set_size(button, kRailWidth, kRailButtonHeight);
             lv_obj_set_style_radius(button, 16, 0);
             lv_obj_set_style_bg_color(button, PanelColor(), 0);
@@ -1195,11 +1159,10 @@ private:
         }
     }
 
-    // The rail entries that have no working page yet are hidden instead of
-    // pretending to do something.
+    // The MP3 page remains visible while the SD interface is disabled.
     void UpdateRailLocked() {
         const bool radio_enabled = modules_.radio_widget && modules_.radio;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             if (rail_buttons_[i] == nullptr) {
                 continue;
             }
@@ -1233,7 +1196,18 @@ private:
         if ((index == 1 && !radio_enabled) || (index == 2 && !ha_enabled)) {
             index = 0;
         }
+        if (index != 3) {
+            CloseWifiLocked();
+            DisarmReboot();
+        }
+        if (index != 4)
+            start_selected_ = false;
         page_index_ = index;
+        SetWidgetVisible(page_music_, index == 4);
+        if (index == 4)
+            RefreshMusicLocked();
+        if (index == 3)
+            RefreshSettingsLocked();
         SetWidgetVisible(page_chat_, page_index_ == 0);
         SetWidgetVisible(page_radio_, page_index_ == 1);
         SetWidgetVisible(page_home_, page_index_ == 2);
@@ -1246,9 +1220,8 @@ private:
         if (page_index_ == 2) {
             // Show what is cached and fetch in the background.
             RefreshHaPageLocked();
-            if (ha::GetCachedEntities().empty()) {
-                OnHaRefresh(nullptr);
-            }
+            ha_ticks_ = 0;
+            ha::RefreshAsync();
         }
     }
 
@@ -1541,49 +1514,52 @@ private:
         if (card == nullptr) {
             return;
         }
-        lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(card, 8, 0);
-        lv_obj_set_style_pad_all(card, 16, 0);
-        auto* header = lv_obj_create(card);
-        if (header != nullptr) {
-            lv_obj_remove_style_all(header);
-            lv_obj_set_width(header, lv_pct(100));
-            lv_obj_set_height(header, 44);
-            lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
-            lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
-                                  LV_FLEX_ALIGN_CENTER);
-            lv_obj_remove_flag(header, LV_OBJ_FLAG_SCROLLABLE);
-            MakeLabel(header, "ХА", TitleFont(), kTextHex);
-            MakeIconButton(header, MATERIAL_SYMBOLS_REFRESH, 40, 40, kPanelAltHex, kAccentHex,
-                           OnHaRefresh);
+        lv_obj_set_style_pad_all(card, 0, 0);
+        ha_title_ = MakeLabel(card, "Дом", TitleFont(), kTextHex);
+        if (ha_title_) {
+            lv_obj_set_pos(ha_title_, 17, 6);
+            lv_obj_set_width(ha_title_, 415);
+            lv_label_set_long_mode(ha_title_, LV_LABEL_LONG_DOT);
         }
+        ha_prev_ = MakeIconButton(card, MATERIAL_SYMBOLS_KEYBOARD_ARROW_LEFT, 48, 44, kPanelAltHex,
+                                  kTextHex, OnHaPanel, -1, SmallIconFont());
+        ha_next_ = MakeIconButton(card, MATERIAL_SYMBOLS_KEYBOARD_ARROW_RIGHT, 48, 44, kPanelAltHex,
+                                  kTextHex, OnHaPanel, 1, SmallIconFont());
+        ha_number_ = MakeLabel(card, "", BodyFont(), kTextHex);
+        if (ha_prev_)
+            lv_obj_set_pos(ha_prev_, 445, 10);
+        if (ha_number_)
+            lv_obj_set_pos(ha_number_, 511, 20);
+        if (ha_next_)
+            lv_obj_set_pos(ha_next_, 565, 10);
+        auto* refresh = MakeIconButton(card, MATERIAL_SYMBOLS_REFRESH, 40, 40, kPanelAltHex,
+                                       kAccentHex, OnHaRefresh);
+        if (refresh)
+            lv_obj_set_pos(refresh, 635, 12);
         ha_status_ = MakeLabel(card, "Загрузка…", BodyFont(), kMutedHex);
-        if (ha_status_ != nullptr) {
-            lv_obj_set_width(ha_status_, lv_pct(100));
-            lv_label_set_long_mode(ha_status_, LV_LABEL_LONG_WRAP);
+        if (ha_status_) {
+            lv_obj_set_pos(ha_status_, 17, 51);
+            lv_obj_set_width(ha_status_, 610);
+            lv_label_set_long_mode(ha_status_, LV_LABEL_LONG_DOT);
         }
         ha_rows_ = lv_obj_create(card);
-        if (ha_rows_ != nullptr) {
+        if (ha_rows_) {
             lv_obj_remove_style_all(ha_rows_);
-            lv_obj_set_width(ha_rows_, lv_pct(100));
-            lv_obj_set_flex_grow(ha_rows_, 1);
-            lv_obj_set_style_pad_all(ha_rows_, 0, 0);
-            lv_obj_set_style_pad_row(ha_rows_, 6, 0);
-            lv_obj_set_flex_flow(ha_rows_, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_pos(ha_rows_, 17, 79);
+            lv_obj_set_size(ha_rows_, 658, 322);
             lv_obj_set_scroll_dir(ha_rows_, LV_DIR_VER);
             lv_obj_set_scrollbar_mode(ha_rows_, LV_SCROLLBAR_MODE_OFF);
         }
     }
 
+    static void OnHaPanel(lv_event_t* event) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(event));
+        ha::ChangePanel(Action(event));
+        self->RefreshHaPageLocked();
+    }
     static void OnHaRefresh(lv_event_t* event) {
         (void)event;
-        Application::GetInstance().Schedule([]() {
-            std::vector<ha::Entity> entities;
-            std::string error;
-            if (!ha::FetchEntities(&entities, &error)) {
-                ESP_LOGW("SuntonVoice", "Home Assistant: %s", error.c_str());
-            }
-        });
+        ha::RefreshAsync();
     }
 
     static void OnHaEntityClicked(lv_event_t* event) {
@@ -1597,45 +1573,41 @@ private:
             return;
         }
         const std::string entity_id = self->ha_entities_[index - 1].entity_id;
-        Application::GetInstance().Schedule([entity_id]() {
-            std::string error;
-            if (ha::Toggle(entity_id, &error)) {
-                std::vector<ha::Entity> entities;
-                ha::FetchEntities(&entities, &error);
-            } else {
-                ESP_LOGW("SuntonVoice", "Home Assistant toggle: %s", error.c_str());
-            }
-        });
+        ha::RefreshAsync(entity_id);
     }
 
     void RefreshHaPageLocked() {
         if (ha_rows_ == nullptr) {
             return;
         }
-        auto entities = ha::GetCachedEntities();
-        std::string signature;
+        std::string status;
+        ha::Panel page;
+        auto entities = ha::GetCachedEntities(status, &page);
+        auto number = std::to_string(page.index + 1) + "/" + std::to_string(page.count);
+        std::string signature = number + ":" + page.title + ":" + status;
         for (const auto& entity : entities) {
-            signature += entity.entity_id + "=" + entity.state + ";";
+            const auto& b = entity.box;
+            signature += entity.entity_id + ":" + entity.name + "=" + entity.state + ";" +
+                         std::to_string(b.x) + "," + std::to_string(b.y) + "," +
+                         std::to_string(b.w) + "," + std::to_string(b.h);
         }
         if (signature == ha_signature_) {
             return;
         }
+        if (ha_title_)
+            lv_label_set_text(ha_title_, page.title.c_str());
+        if (ha_number_)
+            lv_label_set_text(ha_number_, number.c_str());
+        for (auto* item : {ha_prev_, ha_number_, ha_next_})
+            SetWidgetVisible(item, page.count > 1);
         ha_signature_ = signature;
         ha_entities_ = std::move(entities);
         lv_obj_clean(ha_rows_);
-        if (ha_entities_.empty()) {
-            if (ha_status_ != nullptr) {
-                lv_label_set_text(ha_status_,
-                                  "Список пуст. Задайте URL и токен в веб-панели и нажмите "
-                                  "«Обновить».");
-            }
-            return;
-        }
-        if (ha_status_ != nullptr) {
-            char text[64];
-            snprintf(text, sizeof(text), "Сущностей: %u",
-                     static_cast<unsigned>(ha_entities_.size()));
-            lv_label_set_text(ha_status_, text);
+        if (ha_status_) {
+            if (status.empty())
+                status = ha_entities_.empty() ? "Добавьте карточки в веб-панели HA"
+                                              : "Сущностей: " + std::to_string(ha_entities_.size());
+            lv_label_set_text(ha_status_, status.c_str());
         }
         for (size_t index = 0; index < ha_entities_.size(); ++index) {
             const ha::Entity& entity = ha_entities_[index];
@@ -1644,29 +1616,36 @@ private:
                 break;
             }
             lv_obj_remove_style_all(row);
-            lv_obj_set_width(row, lv_pct(100));
-            lv_obj_set_height(row, 52);
+            // Keep these metrics in sync with the web editor (658 x 322 viewport).
+            const auto& box = entity.box;
+            int width = box.w * 166 - 6, height = box.h * 66 - 8;
+            const bool stacked = box.w == 1 || box.h > 1;
+            lv_obj_set_pos(row, box.x * 166, box.y * 66);
+            lv_obj_set_size(row, width, height);
             lv_obj_set_style_radius(row, 12, 0);
             lv_obj_set_style_bg_color(row, PanelAltColor(), 0);
             lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-            lv_obj_set_style_pad_all(row, 12, 0);
-            lv_obj_set_style_pad_column(row, 10, 0);
-            lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-            lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
-                                  LV_FLEX_ALIGN_CENTER);
             lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
             auto* name = MakeLabel(row, entity.name.c_str(), BodyFont(), kTextHex);
-            if (name != nullptr) {
-                lv_obj_set_flex_grow(name, 1);
-                lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-            }
             const bool on =
                 entity.state == "on" || entity.state == "home" || entity.state == "playing";
-            auto* state =
-                MakeLabel(row, entity.state.c_str(), BodyFont(), on ? kAccentHex : kMutedHex);
-            if (state != nullptr) {
-                lv_label_set_long_mode(state, LV_LABEL_LONG_DOT);
+            auto* value =
+                MakeLabel(row, entity.button && entity.can_toggle ? "Нажать" : entity.state.c_str(),
+                          box.h > 1 ? TitleFont() : BodyFont(),
+                          on || (entity.button && entity.can_toggle) ? kAccentHex : kTextHex);
+            const int inner = width - 24;
+            if (name && value) {
+                lv_obj_set_width(name, stacked ? inner : inner * 2 / 3 - 6);
+                lv_obj_set_width(value, stacked ? inner : inner / 3);
+                lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+                lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
+                lv_obj_align(name, LV_ALIGN_LEFT_MID, 12, stacked ? (box.h > 1 ? -22 : -12) : 0);
+                lv_obj_align(value, stacked ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID,
+                             stacked ? 12 : -12, stacked ? (box.h > 1 ? 13 : 12) : 0);
+                lv_obj_set_style_text_align(value,
+                                            stacked ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT, 0);
             }
+            lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
             if (entity.can_toggle) {
                 lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
                 lv_obj_set_user_data(row, reinterpret_cast<void*>(index + 1));
@@ -1675,53 +1654,404 @@ private:
         }
     }
 
-    void CreateSettingsPageLocked() {
-        page_settings_ = lv_obj_create(lv_screen_active());
-        if (page_settings_ == nullptr) {
+    size_t wifi_index_ = 0;
+    lv_obj_t* wifi_box_ = nullptr;
+    lv_obj_t* wifi_name_ = nullptr;
+    lv_obj_t* wifi_key_ = nullptr;
+    lv_obj_t* wifi_keyboard_ = nullptr;
+    lv_obj_t* wifi_hint_ = nullptr;
+    lv_obj_t* reboot_label_ = nullptr;
+    uint32_t reboot_at_ = 0;
+    bool reboot_armed_ = false;
+
+    static intptr_t Action(lv_event_t* e) {
+        return reinterpret_cast<intptr_t>(
+            lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_current_target(e))));
+    }
+
+    lv_obj_t* Control(lv_obj_t* parent, const char* text, int x, int y, int w, lv_event_cb_t cb,
+                      int id) {
+        auto* button =
+            MakeIconButton(parent, text, w, 48, kPanelAltHex, kAccentHex, cb, id, BodyFont());
+        if (button)
+            lv_obj_set_pos(button, x, y);
+        return button;
+    }
+
+    static void OnSetting(lv_event_t* e) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(e));
+        int id = Action(e);
+        if (id == 3) {
+            self->OpenWifiLocked();
             return;
         }
-        lv_obj_remove_style_all(page_settings_);
-        lv_obj_set_pos(page_settings_, kContentX, kContentY);
-        lv_obj_set_size(page_settings_, LV_HOR_RES - kContentX, LV_VER_RES - kContentY);
-        lv_obj_set_style_bg_opa(page_settings_, LV_OPA_TRANSP, 0);
-        lv_obj_remove_flag(page_settings_, LV_OBJ_FLAG_SCROLLABLE);
-        auto* card = MakeCard(page_settings_, 0, 0, LV_HOR_RES - kContentX - 8, kContentHeight);
-        if (card != nullptr) {
-            lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-            lv_obj_set_style_pad_row(card, 10, 0);
-            lv_obj_set_style_pad_all(card, 16, 0);
-            MakeLabel(card, "Настройки", TitleFont(), kTextHex);
-            auto* hint = MakeLabel(card,
-                                   "Громкость, яркость, тема, язык, wake word, Wi-Fi и "
-                                   "перезагрузка — в веб-панели по адресу платы.",
-                                   BodyFont(), kMutedHex);
-            if (hint != nullptr) {
-                lv_obj_set_width(hint, lv_pct(100));
-                lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+        if (id == 4 && self->reboot_label_ == nullptr)
+            return;
+        if (id == 4 && (!self->reboot_armed_ || lv_tick_elaps(self->reboot_at_) > 5000)) {
+            self->reboot_armed_ = true;
+            self->reboot_at_ = lv_tick_get();
+            lv_label_set_text(self->reboot_label_, "Подтвердить?");
+            return;
+        }
+        self->DisarmReboot();
+        Application::GetInstance().Schedule([id]() {
+            auto& board = Board::GetInstance();
+            if (id == 1 || id == -1) {
+                if (auto* codec = board.GetAudioCodec())
+                    codec->SetOutputVolume(
+                        std::clamp(static_cast<int>(codec->output_volume()) + 5 * id, 0, 100));
+            } else if (id == 2 || id == -2) {
+                if (auto* light = board.GetBacklight())
+                    light->SetBrightness(
+                        std::clamp(static_cast<int>(light->brightness()) + (id > 0 ? 5 : -5), 1,
+                                   100),
+                        true);
+            } else if (id == 4) {
+                Application::GetInstance().Reboot();
+            } else if (id == 5 || id == 6) {
+                auto* theme = LvglThemeManager::GetInstance().GetTheme(id == 5 ? "light" : "dark");
+                if (theme && board.GetDisplay())
+                    board.GetDisplay()->SetTheme(theme);
             }
-            auto add_row = [&](const char* key, lv_obj_t** value_out) {
-                auto* row = lv_obj_create(card);
-                if (row == nullptr) {
+        });
+    }
+
+    void DisarmReboot() {
+        if (reboot_armed_ && reboot_label_)
+            lv_label_set_text(reboot_label_, "Перезагрузка");
+        reboot_armed_ = false;
+    }
+
+    void CloseWifiLocked() {
+        if (!wifi_box_)
+            return;
+        lv_textarea_set_text(wifi_key_, "");
+        lv_obj_add_flag(wifi_box_, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    static void OnWifiField(lv_event_t* e) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(e));
+        lv_keyboard_set_textarea(self->wifi_keyboard_,
+                                 static_cast<lv_obj_t*>(lv_event_get_current_target(e)));
+    }
+
+    static void OnWifiAction(lv_event_t* e) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(e));
+        if (Action(e) == 0) {
+            self->CloseWifiLocked();
+            return;
+        }
+        if (Action(e) == 2) {
+            const auto& networks = SsidManager::GetInstance().GetSsidList();
+            if (networks.empty()) {
+                lv_label_set_text(self->wifi_hint_, "Нет сохранённых сетей");
+                return;
+            }
+            lv_textarea_set_text(self->wifi_name_,
+                                 networks[self->wifi_index_++ % networks.size()].ssid.c_str());
+            lv_textarea_set_text(self->wifi_key_, "");
+            lv_keyboard_set_textarea(self->wifi_keyboard_, self->wifi_key_);
+            return;
+        }
+        const std::string ssid = lv_textarea_get_text(self->wifi_name_);
+        const std::string key = lv_textarea_get_text(self->wifi_key_);
+        if (ssid.empty() || ssid.size() > 32 ||
+            (!key.empty() && (key.size() < 8 || key.size() > 63))) {
+            lv_label_set_text(self->wifi_hint_, "SSID: 1–32 байта. Пароль: 8–63 или пустой.");
+            return;
+        }
+        self->CloseWifiLocked();
+        Application::GetInstance().Schedule([ssid, key]() {
+            auto& manager = SsidManager::GetInstance();
+            const auto& saved = manager.GetSsidList();
+            auto it = std::find_if(saved.begin(), saved.end(),
+                                   [&](const auto& item) { return item.ssid == ssid; });
+            if (it == saved.end() || !key.empty())
+                manager.AddSsid(ssid, key);
+            for (size_t i = 0; i < saved.size(); ++i) {
+                if (saved[i].ssid == ssid) {
+                    if (i)
+                        manager.SetDefaultSsid(i);
+                    Application::GetInstance().Reboot();
                     return;
                 }
-                lv_obj_remove_style_all(row);
-                lv_obj_set_width(row, lv_pct(100));
-                lv_obj_set_height(row, 48);
-                lv_obj_set_style_radius(row, 12, 0);
-                lv_obj_set_style_bg_color(row, PanelAltColor(), 0);
-                lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-                lv_obj_set_style_pad_all(row, 12, 0);
-                lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-                lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
-                                      LV_FLEX_ALIGN_CENTER);
-                lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-                MakeLabel(row, key, BodyFont(), kMutedHex);
-                *value_out = MakeLabel(row, "—", BodyFont(), kAccentHex);
+            }
+        });
+    }
+
+    void OpenWifiLocked() {
+        DisarmReboot();
+        if (!wifi_box_) {
+            wifi_box_ = MakeCard(page_settings_, 0, 0, 694, kContentHeight);
+            if (!wifi_box_)
+                return;
+            lv_obj_set_style_pad_all(wifi_box_, 0, 0);
+            auto field = [&](int x, const char* hint) {
+                auto* ta = lv_textarea_create(wifi_box_);
+                lv_obj_set_pos(ta, x, 12);
+                lv_obj_set_size(ta, 327, 52);
+                lv_obj_set_style_text_font(ta, BodyFont(), 0);
+                lv_textarea_set_one_line(ta, true);
+                lv_textarea_set_placeholder_text(ta, hint);
+                lv_obj_add_event_cb(ta, OnWifiField, LV_EVENT_CLICKED, this);
+                return ta;
             };
-            add_row("Громкость", &settings_volume_);
-            add_row("Яркость", &settings_brightness_);
-            add_row("Wi-Fi", &settings_ip_);
-            add_row("Панель", &settings_panel_);
+            wifi_name_ = field(12, "Имя сети (SSID)");
+            wifi_key_ = field(350, "Пароль Wi-Fi");
+            lv_textarea_set_max_length(wifi_name_, 32);
+            lv_textarea_set_max_length(wifi_key_, 63);
+            lv_textarea_set_password_mode(wifi_key_, true);
+            wifi_hint_ = MakeLabel(wifi_box_, "", BodyFont(), kMutedHex);
+            lv_obj_set_pos(wifi_hint_, 14, 73);
+            lv_obj_set_width(wifi_hint_, 660);
+            Control(wifi_box_, "Отмена", 12, 112, 125, OnWifiAction, 0);
+            Control(wifi_box_, "Сохранённые", 145, 112, 190, OnWifiAction, 2);
+            Control(wifi_box_, "Сохранить и перезагрузить", 343, 112, 335, OnWifiAction, 1);
+            wifi_keyboard_ = lv_keyboard_create(wifi_box_);
+            lv_obj_add_event_cb(
+                wifi_keyboard_,
+                [](lv_event_t* e) {
+                    static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(e))->CloseWifiLocked();
+                },
+                LV_EVENT_CANCEL, this);
+            lv_obj_add_event_cb(
+                wifi_keyboard_,
+                [](lv_event_t* e) {
+                    auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(e));
+                    lv_keyboard_set_textarea(self->wifi_keyboard_, self->wifi_key_);
+                },
+                LV_EVENT_READY, this);
+            lv_obj_set_size(wifi_keyboard_, 668, 233);
+            lv_obj_align(wifi_keyboard_, LV_ALIGN_BOTTOM_MID, 0, -10);
+        }
+        lv_textarea_set_text(wifi_name_, "");
+        lv_textarea_set_text(wifi_key_, "");
+        lv_label_set_text(wifi_hint_, "Для знакомой сети можно оставить пароль пустым");
+        lv_keyboard_set_textarea(wifi_keyboard_, wifi_name_);
+        lv_keyboard_set_mode(wifi_keyboard_, LV_KEYBOARD_MODE_TEXT_LOWER);
+        lv_obj_remove_flag(wifi_box_, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    void CreateSettingsPageLocked() {
+        page_settings_ = MakeCard(lv_screen_active(), kContentX, kContentY, 694, kContentHeight);
+        if (!page_settings_)
+            return;
+        lv_obj_set_style_pad_all(page_settings_, 0, 0);
+        auto label = [&](const char* text, int x, int y, int w) {
+            auto* obj = MakeLabel(page_settings_, text, BodyFont(), kTextHex);
+            lv_obj_set_pos(obj, x, y);
+            lv_obj_set_width(obj, w);
+            lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
+            return obj;
+        };
+        lv_obj_set_pos(MakeLabel(page_settings_, "Настройки", TitleFont(), kTextHex), 20, 12);
+        for (int i = 1; i <= 2; ++i) {
+            int y = i * 60;
+            label(i == 1 ? "Громкость" : "Яркость", 20, y + 11, 232);
+            Control(page_settings_, "-", 280, y, 110, OnSetting, -i);
+            auto* value = label("", 430, y + 11, 105);
+            if (i == 1)
+                settings_volume_ = value;
+            else
+                settings_brightness_ = value;
+            Control(page_settings_, "+", 553, y, 116, OnSetting, i);
+        }
+        label("Тема", 20, 191, 170);
+        Control(page_settings_, "Светлая", 280, 180, 184, OnSetting, 5);
+        Control(page_settings_, "Тёмная", 476, 180, 193, OnSetting, 6);
+        label("Wi-Fi", 20, 251, 98);
+        settings_ip_ = label("", 120, 251, 330);
+        Control(page_settings_, "Сменить сеть", 476, 240, 193, OnSetting, 3);
+        label("Панель", 20, 311, 105);
+        settings_panel_ = label("", 132, 311, 534);
+        auto* reboot = Control(page_settings_, "Перезагрузка", 20, 352, 649, OnSetting, 4);
+        if (reboot)
+            reboot_label_ = lv_obj_get_child(reboot, 0);
+    }
+
+    lv_obj_t* page_music_ = nullptr;
+    lv_obj_t* music_list_ = nullptr;
+    lv_obj_t* music_title_ = nullptr;
+    lv_obj_t* music_folder_ = nullptr;
+    lv_obj_t* music_status_ = nullptr;
+    lv_obj_t* music_play_ = nullptr;
+    lv_obj_t* music_buttons_[6] = {};
+    std::string folder_;
+    std::string selected_;
+    std::string music_error_;
+    std::string music_signature_;
+    std::vector<mp3::Entry> tracks_;
+    unsigned music_page_ = 0;
+    bool music_more_ = false;
+    bool music_ready_ = false;
+
+    static void OnMusic(lv_event_t* e) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(e));
+        if (!mp3::Ready())
+            return;
+        auto& player = radio::RadioPlayer::GetInstance();
+        auto status = player.GetMusicStatus();
+        int action = Action(e);
+        self->music_error_.clear();
+        if (action >= 10) {
+            const size_t index = action - 10;
+            if (index >= self->tracks_.size())
+                return;
+            const auto& entry = self->tracks_[index];
+            auto path = mp3::Join(self->folder_, entry.name);
+            if (entry.folder) {
+                self->folder_ = path;
+                self->music_page_ = 0;
+                self->music_signature_.clear();
+                return;
+            }
+            self->selected_ = path;
+            if (status.state == radio::State::kPlaying ||
+                status.state == radio::State::kConnecting) {
+                player.StopFile();
+                self->start_selected_ = true;
+            } else
+                player.PlayFile(path, &self->music_error_);
+        } else if (action == 0) {
+            auto slash = self->folder_.rfind('/');
+            self->folder_ = slash == std::string::npos ? "" : self->folder_.substr(0, slash);
+            self->music_page_ = 0;
+        } else if (action == 1 && self->music_page_)
+            --self->music_page_;
+        else if (action == 2 && self->music_more_)
+            ++self->music_page_;
+        else if (action == 3) {
+            if (status.state == radio::State::kPlaying)
+                player.HoldFile(!status.held);
+            else if (!self->selected_.empty())
+                player.PlayFile(self->selected_, &self->music_error_);
+        } else if (action == 4) {
+            self->start_selected_ = false;
+            player.StopFile();
+        }
+        self->music_signature_.clear();
+    }
+    bool start_selected_ = false;
+
+    void CreateMusicPageLocked() {
+        page_music_ = MakeCard(lv_screen_active(), kContentX, kContentY, 694, kContentHeight);
+        if (!page_music_)
+            return;
+        lv_obj_set_style_pad_all(page_music_, 0, 0);
+        lv_obj_set_pos(MakeLabel(page_music_, "MP3", TitleFont(), kTextHex), 22, 16);
+        music_folder_ = MakeLabel(page_music_, "SD /", BodyFont(), kMutedHex);
+        lv_obj_set_pos(music_folder_, 122, 22);
+        lv_obj_set_width(music_folder_, 375);
+        lv_label_set_long_mode(music_folder_, LV_LABEL_LONG_DOT);
+        music_buttons_[0] = Control(page_music_, "Вверх", 521, 10, 150, OnMusic, 0);
+        music_list_ = MakeCard(page_music_, 18, 74, 655, 212, kPanelAltHex);
+        lv_obj_add_flag(music_list_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scroll_dir(music_list_, LV_DIR_VER);
+        lv_obj_set_flex_flow(music_list_, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(music_list_, 6, 0);
+        music_title_ = MakeLabel(page_music_, "", BodyFont(), kTextHex);
+        lv_obj_set_pos(music_title_, 22, 301);
+        lv_obj_set_width(music_title_, 646);
+        lv_label_set_long_mode(music_title_, LV_LABEL_LONG_DOT);
+        music_status_ = MakeLabel(page_music_, "", BodyFont(), kMutedHex);
+        lv_obj_set_pos(music_status_, 22, 360);
+        lv_obj_set_width(music_status_, 226);
+        lv_label_set_long_mode(music_status_, LV_LABEL_LONG_DOT);
+        const char* icons[] = {MATERIAL_SYMBOLS_KEYBOARD_ARROW_LEFT,
+                               MATERIAL_SYMBOLS_KEYBOARD_ARROW_RIGHT, MATERIAL_SYMBOLS_PLAY_ARROW,
+                               MATERIAL_SYMBOLS_STOP, MATERIAL_SYMBOLS_REFRESH};
+        for (int i = 1; i <= 5; ++i) {
+            auto* btn = MakeIconButton(page_music_, icons[i - 1], 74, 54, kPanelAltHex, kAccentHex,
+                                       OnMusic, i);
+            music_buttons_[i] = btn;
+            lv_obj_set_pos(btn, 254 + (i - 1) * 86, 346);
+            if (i == 3)
+                music_play_ = lv_obj_get_child(btn, 0);
+        }
+        RefreshMusicLocked();
+    }
+
+    void RefreshMusicLocked() {
+        if (!music_list_)
+            return;
+        auto& player = radio::RadioPlayer::GetInstance();
+        const bool ready = mp3::Ready();
+        if (!ready && !music_ready_ && !music_signature_.empty())
+            return;
+        auto state = player.GetMusicStatus();
+        if (!ready) {
+            start_selected_ = false;
+            selected_.clear();
+            folder_.clear();
+            music_page_ = 0;
+        }
+        if (start_selected_ && !player.IsActive()) {
+            start_selected_ = false;
+            player.PlayFile(selected_, &music_error_);
+        }
+        const bool playing = state.state == radio::State::kPlaying;
+        const bool active = playing || state.state == radio::State::kConnecting;
+        std::string status = !ready       ? "Нет доступа к SD"
+                             : state.held ? "Пауза"
+                             : playing    ? "Воспроизведение"
+                             : active     ? "Открытие…"
+                                          : "Стр. " + std::to_string(music_page_ + 1);
+        lv_label_set_text(music_status_, status.c_str());
+        lv_label_set_text(music_play_, playing && !state.held ? MATERIAL_SYMBOLS_PAUSE
+                                                              : MATERIAL_SYMBOLS_PLAY_ARROW);
+        std::string title = !ready                  ? "Локальная музыка"
+                            : !music_error_.empty() ? music_error_
+                            : !state.error.empty()  ? state.error
+                            : active                ? state.name
+                            : selected_.empty()     ? "Выберите MP3"
+                                                    : selected_;
+        lv_label_set_text(music_title_, title.c_str());
+        music_ready_ = ready;
+        auto page = mp3::Browse(folder_, music_page_);
+        music_more_ = page.more;
+        for (int i = 0; i < 6; ++i) {
+            bool enabled = ready && (i != 0 || !folder_.empty()) && (i != 1 || music_page_ > 0) &&
+                           (i != 2 || page.more) && (i != 3 || playing || !selected_.empty()) &&
+                           (i != 4 || active);
+            if (enabled)
+                lv_obj_remove_state(music_buttons_[i], LV_STATE_DISABLED);
+            else
+                lv_obj_add_state(music_buttons_[i], LV_STATE_DISABLED);
+            lv_obj_set_style_opa(music_buttons_[i], enabled ? LV_OPA_COVER : LV_OPA_40, 0);
+        }
+        std::string signature =
+            ":" + folder_ + "|" + std::to_string(music_page_) + ":" + page.error;
+        for (const auto& e : page.entries)
+            signature += (e.folder ? "/" : "|") + e.name;
+        if (signature == music_signature_)
+            return;
+        music_signature_ = signature;
+        lv_label_set_text(music_folder_, ("SD / " + folder_).c_str());
+        tracks_ = std::move(page.entries);
+        lv_obj_clean(music_list_);
+        lv_obj_scroll_to_y(music_list_, 0, LV_ANIM_OFF);
+        if (!ready) {
+            MakeLabel(music_list_, MATERIAL_SYMBOLS_MUSIC_NOTE, IconFont(), kAccentHex);
+            MakeLabel(music_list_, "SD-карта отключена", TitleFont(), kTextHex);
+            auto* note = MakeLabel(
+                music_list_,
+                "Папки и треки появятся после подключения модуля и включения поддержки SD.",
+                BodyFont(), kMutedHex);
+            lv_obj_set_width(note, lv_pct(100));
+            return;
+        }
+        if (tracks_.empty())
+            MakeLabel(music_list_, page.error.empty() ? "Папка пуста" : page.error.c_str(),
+                      BodyFont(), kMutedHex);
+        for (size_t i = 0; i < tracks_.size(); ++i) {
+            const auto& entry = tracks_[i];
+            auto text = (entry.folder ? "[+]  " : "MP3   ") + entry.name;
+            auto* row =
+                MakeIconButton(music_list_, text.c_str(), 620, 48, kPanelHex,
+                               entry.folder ? kAccentHex : kTextHex, OnMusic, 10 + i, BodyFont());
+            auto* label = lv_obj_get_child(row, 0);
+            lv_obj_set_width(label, 590);
+            lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
         }
     }
 
@@ -2047,7 +2377,8 @@ private:
 
     static void OnRadioStop(lv_event_t* event) {
         (void)event;
-        radio::RadioPlayer::GetInstance().Stop();
+        if (!radio::RadioPlayer::GetInstance().GetMusicStatus().local)
+            radio::RadioPlayer::GetInstance().Stop();
     }
 
     static void OnRadioFavorite(lv_event_t* event) {
@@ -2219,8 +2550,16 @@ private:
         UpdatePlayerLabelsLocked();
         if (page_index_ == 2) {
             RefreshHaPageLocked();
+            if (++ha_ticks_ >= 30) {
+                ha_ticks_ = 0;
+                ha::RefreshAsync();
+            }
         }
+        if (page_index_ == 4)
+            RefreshMusicLocked();
         if (page_index_ == 3) {
+            if (reboot_armed_ && lv_tick_elaps(reboot_at_) > 5000)
+                DisarmReboot();
             RefreshSettingsLocked();
         }
         if (++station_tick_ >= kStationRefreshTicks) {

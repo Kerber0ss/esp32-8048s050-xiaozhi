@@ -1,0 +1,169 @@
+"""Run the firmware HA client with a fake HTTP transport and task scheduler."""
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+FAKES = r'''
+#pragma once
+#include <cassert>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+#include "panel/panel_storage.h"
+
+inline std::string dashboard, response, payload;
+inline std::vector<std::string> paths;
+struct Result {
+    explicit operator bool() const { return true; }
+    Result error() const { return {}; }
+    const char* Name() const { return "error"; }
+};
+struct Board {
+    static Board& GetInstance() { static Board b; return b; }
+    Board* GetNetwork() { return this; }
+    Board* CreateHttp(int) { return this; }
+    void SetTimeout(int) {}
+    void SetHeader(std::string key, std::string value) {
+        if (key == "Authorization") assert(value == "Bearer test");
+    }
+    void SetContent(std::string value) { payload = value; }
+    Result Open(std::string method, std::string url) {
+        assert(method == "POST");
+        paths.push_back(url);
+        return {};
+    }
+    std::optional<int> GetStatusCode() { return 200; }
+    std::optional<int> Read(char* buffer, size_t count) {
+        auto n = std::min(count, std::min(size_t(9), response.size()));
+        memcpy(buffer, response.data(), n);
+        response.erase(0, n);
+        return n;
+    }
+    void Close() {}
+};
+struct SystemInfo { static std::string GetUserAgent() { return "test"; } };
+inline void (*run)(void*);
+inline void* job;
+constexpr int pdPASS = 1;
+inline int xTaskCreate(void (*fn)(void*), const char*, int, void* arg, int, void*) {
+    run = fn;
+    job = arg;
+    return pdPASS;
+}
+inline void vTaskDelete(void*) {}
+'''
+
+MAIN = r'''
+#include "board.h"
+#include "home_assistant/ha_client.h"
+namespace panel {
+PanelStorage& PanelStorage::GetInstance() { static PanelStorage store; return store; }
+ModuleFlags PanelStorage::GetModules() { return {}; }
+HomeAssistantConfig PanelStorage::GetHomeAssistant(std::string* token) {
+    *token = "test";
+    return {"http://ha.local:8123", true};
+}
+std::string PanelStorage::GetHaDashboard() { return dashboard; }
+}
+int main() {
+    std::string error;
+    auto valid = [&](std::string json) {
+        CJsonUniquePtr cards(cJSON_Parse(json.c_str()));
+        return ha::ValidateDashboard(cards.get(), error);
+    };
+    assert(valid("[]"));
+    assert(!valid("{}"));
+    assert(!valid(R"([{"id":"sensor.a","name":"a"},{"id":"sensor.a","name":"b"}])"));
+    assert(!valid(R"([{"id":"light.a' + bad","name":""}])"));
+    assert(!valid(R"([{"id":"light.a","name":false}])"));
+    assert(!valid(R"([{"id":"light.a","name":"bad\nline"}])"));
+    std::string many = "[";
+    for (int i=0; i<21; ++i) {
+        if (i) many += ",";
+        many += R"({"id":"sensor.n)" + std::to_string(i) + R"(","name":""})";
+        assert(valid(many + "]") == (i < 20));
+    }
+    response = R"([["sensor.a","Temperature","23"]])";
+    assert(ha::Catalog(80,error));
+    assert(payload.find("[80:160]") != std::string::npos);
+    assert(paths.back()=="http://ha.local:8123/api/template");
+    response = "<html>proxy</html>";
+    assert(!ha::Catalog(0,error));
+    dashboard = R"([{"id":"light.lamp","name":"Стол"},{"id":"sensor.a","name":""}])";
+    response = R"([["light.lamp","Lamp","on"],["sensor.a","Temperature","23"]])";
+    ha::RefreshAsync("light.lamp");
+    run(job);
+    assert(paths[paths.size()-2]=="http://ha.local:8123/api/services/light/toggle");
+    auto cards = ha::GetCachedEntities(error);
+    assert(error.empty() && cards.size()==2);
+    assert(cards[0].name=="Стол" && cards[0].can_toggle);
+    assert(cards[1].name=="Temperature" && !cards[1].can_toggle);
+    auto count = paths.size();
+    ha::RefreshAsync("sensor.a");
+    run(job);
+    assert(paths.size()==count);
+    assert(!valid(R"({"pages":[]})"));
+    assert(!valid(R"({"pages":[{"title":"","cards":[]}]})"));
+    assert(!valid(R"({"pages":[{"title":"a","cards":[{"id":"sensor.a","name":"","box":[3,0,2,1]}]}]})"));
+    assert(!valid(R"({"pages":[{"title":"a","cards":[{"id":"sensor.a","name":"","box":[0,4,1,2]}]}]})"));
+    assert(!valid(R"({"pages":[{"title":"a","cards":[{"id":"sensor.a","name":"","box":[0,0,2,2]},
+        {"id":"sensor.b","name":"","box":[1,1,1,1]}]}]})"));
+    dashboard = R"({"pages":[{"title":"Дом","cards":[{"id":"button.lamp","name":"Свет","box":[2,1,2,2]}]},
+        {"title":"Этаж","cards":[{"id":"input_button.test","name":"","box":[0,0,1,1]}]}]})";
+    assert(valid(dashboard));
+    ha::Invalidate();
+    response = R"([["button.lamp","Lamp","unknown"]])";
+    ha::RefreshAsync("button.lamp");
+    run(job);
+    ha::Panel page;
+    cards=ha::GetCachedEntities(error,&page);
+    assert(error.empty() && page.title=="Дом" && page.count==2);
+    assert(cards.size()==1 && cards[0].button && cards[0].can_toggle);
+    assert(cards[0].box.x==2 && cards[0].box.h==2);
+    assert(paths[paths.size()-2]=="http://ha.local:8123/api/services/button/press");
+    assert(payload.find("input_button.test")==std::string::npos);
+    response = R"([["input_button.test","Test","unknown"]])";
+    ha::ChangePanel(1);
+    run(job);
+    cards=ha::GetCachedEntities(error,&page);
+    assert(page.title=="Этаж" && page.index==1 && cards.size()==1);
+    response = R"([["input_button.test","Test","unknown"]])";
+    ha::RefreshAsync("input_button.test");
+    run(job);
+    assert(paths[paths.size()-2]=="http://ha.local:8123/api/services/input_button/press");
+    assert(payload.find("button.lamp")==std::string::npos);
+    count=paths.size();
+    dashboard = "[]";
+    ha::Invalidate();
+    ha::RefreshAsync();
+    run(job);
+    assert(ha::GetCachedEntities(error).empty() && error.empty() && paths.size()==count);
+}
+'''
+
+
+class TestDashboard(unittest.TestCase):
+    def test_ha_client(self):
+        cjson = ROOT / "managed_components/espressif__cjson/cJSON"
+        if not (cjson / "cJSON.c").exists():
+            self.skipTest("ESP-IDF cJSON component not downloaded")
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "freertos").mkdir()
+            for header in ["freertos/FreeRTOS.h", "freertos/task.h", "http.h",
+                           "network_interface.h", "system_info.h"]:
+                (directory / header).touch()
+            (directory / "board.h").write_text(FAKES)
+            (directory / "test.cc").write_text(MAIN)
+            subprocess.run(["cc", "-c", cjson / "cJSON.c", "-o", "json.o"], cwd=tmp, check=True)
+            subprocess.run(["c++", "-std=c++17", "-I.", f"-I{ROOT / 'main'}", f"-I{cjson}",
+                            ROOT / "main/home_assistant/ha_client.cc",
+                            ROOT / "main/panel/panel_validation.cc",
+                            "test.cc", "json.o", "-o", "test"], cwd=tmp, check=True)
+            subprocess.run(["./test"], cwd=tmp, check=True)

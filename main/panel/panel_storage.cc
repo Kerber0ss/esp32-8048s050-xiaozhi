@@ -146,7 +146,9 @@ PanelStorage& PanelStorage::GetInstance() {
     return instance;
 }
 
-HomeAssistantConfig PanelStorage::GetHomeAssistant() {
+HomeAssistantConfig PanelStorage::GetHomeAssistant(std::string* secret) {
+    if (secret)
+        secret->clear();
     std::lock_guard<std::mutex> lock(mutex_);
     nvs_handle_t handle = 0;
     if (nvs_open(kNamespaceHa, NVS_READONLY, &handle) != ESP_OK) {
@@ -157,15 +159,28 @@ HomeAssistantConfig PanelStorage::GetHomeAssistant() {
     std::string token;
     ReadString(handle, "token", token);
     config.has_token = !token.empty();
+    if (secret)
+        *secret = std::move(token);
     nvs_close(handle);
     return config;
 }
 
-std::string PanelStorage::GetHomeAssistantToken() {
+std::string PanelStorage::GetHaDashboard() {
     std::lock_guard<std::mutex> lock(mutex_);
-    std::string token;
-    ReadStringFrom(kNamespaceHa, "token", token);
-    return token;
+    std::string json;
+    return ReadStringFrom(kNamespaceHa, "dashboard", json) ? json : "[]";
+}
+
+bool PanelStorage::SaveHaDashboard(const std::string& json, std::string* error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNamespaceHa, NVS_READWRITE, &handle) != ESP_OK) {
+        *error = "Не удалось открыть настройки HA";
+        return false;
+    }
+    bool ok = SetString(handle, "dashboard", json, error) && Commit(handle, error);
+    nvs_close(handle);
+    return ok;
 }
 
 bool PanelStorage::SaveHomeAssistant(const std::optional<std::string>& url,
@@ -195,6 +210,15 @@ bool PanelStorage::SaveHomeAssistant(const std::optional<std::string>& url,
             *error = "не удалось открыть настройки Home Assistant";
         }
         return false;
+    }
+    std::string previous;
+    if (url && !token && (!ReadString(handle, "url", previous) || previous != *url)) {
+        std::string saved;
+        if (ReadString(handle, "token", saved) && !saved.empty()) {
+            nvs_close(handle);
+            *error = "При смене URL введите новый токен или удалите старый";
+            return false;
+        }
     }
     bool ok = true;
     if (url.has_value()) {

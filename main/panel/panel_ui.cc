@@ -49,6 +49,32 @@ button.btn:disabled{opacity:.5;cursor:default}
 #toast.show{transform:translateX(-50%);opacity:1}
 #toast.err{border-color:var(--danger)}
 @media (max-width:520px){header{padding:12px 14px}nav{padding:8px 14px}main{padding:14px}}
+.ha-editor{display:grid;grid-template-columns:minmax(0,1fr) 212px;gap:16px;align-items:start;margin:14px 0}
+@media(max-width:780px){.ha-editor{grid-template-columns:minmax(0,1fr)}}
+#ha-display{container-type:inline-size;background:#111a23;color:#ecf5f4;border-radius:15px;aspect-ratio:694/418;position:relative;user-select:none;overflow:hidden}
+#ha-display .heading{position:absolute;left:2.59%;top:2%;width:60%;font:600 4.32cqw/1.4 system-ui}
+#ha-display .stats{position:absolute;left:2.59%;top:12%;color:#8fa6b2;font-size:2.3cqw}
+#ha-pager{position:absolute;right:2.59%;top:2.6%;display:flex;align-items:center;gap:1.7cqw;font-size:2.3cqw}
+#ha-pager button{font:inherit;font-size:3.5cqw;width:6.9cqw;height:6.3cqw;border-radius:2cqw;padding:0;background:#1a2733;color:#ecf5f4;border:0;cursor:pointer}
+#ha-pager button:last-child{color:#5be7ae}
+#ha-grid{position:absolute;top:19.14%;left:2.59%;width:94.81%;height:77.03%}
+#ha-grid>*{position:absolute;border-radius:1.73cqw}
+#ha-grid .cell{border:1px dashed #314556}
+.ha-tile{background:#1a2733;padding:0 1.73cqw;cursor:grab;touch-action:none;display:flex;align-items:center;justify-content:space-between;font:400 2.3cqw/1.4 system-ui;color:#ecf5f4;border:none;text-align:left}
+.ha-tile span,.heading{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ha-tile span:first-child{width:64%}.ha-tile span:nth-child(2){width:33%;text-align:right}
+.ha-tile.stack{flex-direction:column;justify-content:center;align-items:start}
+.ha-tile.stack span{width:100%;text-align:left}
+.ha-tile.big span:nth-child(2){font-size:4.32cqw}
+.ha-tile.chosen{outline:2px solid #5be7ae;outline-offset:-2px}
+.ha-tile.invalid{outline:2px solid #ff7070}
+.ha-tile i{position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 57%,#5be7ae 58% 65%,transparent 66% 73%,#5be7ae 74% 80%,transparent 81%)}
+#ha-edit{min-width:0;display:grid;gap:10px}
+#ha-edit .row{gap:6px}#ha-edit .row label{flex:1;min-width:0}
+#ha-edit button.btn{padding:8px 11px}
+#ha-tabs{display:flex;gap:6px;flex-wrap:wrap}
+#ha-tabs button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ha-bytes.over{color:var(--danger)}
 </style>
 </head>
 <body>
@@ -120,19 +146,6 @@ button.btn:disabled{opacity:.5;cursor:default}
     </div>
   </div>
   <div class="card">
-    <h2>Аватар</h2>
-    <p class="hint" id="avatar-info">Загрузка…</p>
-    <div id="avatar-controls">
-      <div class="row">
-        <label class="btn secondary" style="flex-direction:row;cursor:pointer">Выбрать фото<input id="avatar-file" type="file" accept="image/*" hidden></label>
-        <button id="avatar-upload" class="btn" disabled>Загрузить на плату</button>
-        <button id="avatar-clear" class="btn danger">Встроенный аватар</button>
-      </div>
-      <p class="hint" id="avatar-status"></p>
-      <p class="hint">Фото обрезается по центру до 320×320 и переводится в RGB565 прямо в браузере; плата хранит готовые пиксели в разделе avatar_data. Смена применяется после перезагрузки платы. Свой аватар статичный — моргание и артикуляция остаются у встроенного.</p>
-    </div>
-  </div>
-  <div class="card">
     <h2>Состояние</h2>
     <div class="grid">
       <div>
@@ -173,6 +186,7 @@ button.btn:disabled{opacity:.5;cursor:default}
       <label>URL сервера<input id="ha-url" type="url" placeholder="http://192.168.1.10:8123" autocomplete="off"></label>
       <label>Долгосрочный токен<input id="ha-token" type="password" placeholder="введите новый токен" autocomplete="new-password"></label>
     </div>
+    <p class="hint">Проверка и загрузка используют сохранённые настройки. При смене адреса введите токен заново.</p>
     <p class="hint" id="ha-token-state">–</p>
     <div class="row" style="margin-top:12px">
       <button id="ha-save" class="btn">Сохранить</button>
@@ -180,6 +194,39 @@ button.btn:disabled{opacity:.5;cursor:default}
       <button id="ha-test" class="btn secondary">Проверить соединение</button>
     </div>
     <p class="hint" id="ha-result"></p>
+  </div>
+  <div class="card">
+    <h2>Дашборд на экране платы · <span id="ha-count">–</span></h2>
+    <div id="ha-tabs"></div>
+    <div class="ha-editor">
+      <div>
+        <div id="ha-display">
+          <div class="heading" id="ha-heading"></div>
+          <div class="stats" id="ha-stats"></div>
+          <div id="ha-pager"></div>
+          <div id="ha-grid"></div>
+        </div>
+        <p class="hint">Перетащите плитку или потяните за правый нижний угол. Касание в редакторе выбирает плитку без отправки команды в HA.</p>
+      </div>
+      <div id="ha-edit"></div>
+    </div>
+    <div class="row between"><span class="hint" id="ha-bytes"></span><span class="hint">4 × 5 ячеек на панель</span></div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn" id="ha-apply" disabled>Сохранить дашборд</button>
+      <button class="btn secondary" id="ha-undo" disabled>Отменить изменения</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Сущности Home Assistant</h2>
+    <div class="row">
+      <button id="ha-fetch" class="btn secondary">Загрузить из HA</button>
+      <select id="ha-kind" aria-label="Тип сущности"><option value="">Все типы</option><option value="button">Кнопки</option><option value="sensor">Датчики</option><option value="toggle">Переключатели</option></select>
+      <input type="search" style="flex:1;min-width:180px" id="ha-search" placeholder="Поиск по имени или entity_id">
+    </div>
+    <p class="hint">Каталог остаётся в браузере. Плата сохраняет только выбранные плитки, их расположение и подписи.</p>
+    <p class="hint" id="ha-found" aria-live="polite">Сначала сохраните URL и токен.</p>
+    <div id="ha-list"></div>
+    <button hidden class="btn secondary" id="ha-more">Показать ещё</button>
   </div>
 </section>
 
@@ -578,109 +625,297 @@ $('ww-test').addEventListener('click', async () => {
   }
 });
 
-const AVATAR_SIZE = 320;
-let avatarPixels = null;
+const haPath = '/api/v1/home-assistant';
+let haCards = [], haSaved = null, haCatalog = new Map(), haLimit = 25;
+let haLoading = false, haSaving = false, haGeneration = 0;
 
-async function loadAvatar() {
-  try {
-    const a = await api('GET', '/api/v1/avatar');
-    $('avatar-controls').style.display = a.supported ? '' : 'none';
-    if (!a.supported) {
-      $('avatar-info').textContent = 'В этой прошивке нет раздела avatar_data; свой аватар недоступен.';
-      return;
-    }
-    $('avatar-info').textContent = a.stored
-      ? ('Свой аватар ' + a.width + '×' + a.height + ', ' + fmtBytes(a.bytes) + '.')
-      : 'Сейчас встроенный анимированный аватар.';
-  } catch (e) {
-    $('avatar-info').textContent = 'Ошибка загрузки: ' + e.message;
-  }
+function haNode(parent, tag, cls, text) {
+  const node = document.createElement(tag);
+  node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  parent.appendChild(node);
+  return node;
 }
-
-function decodeImage(file) {
-  if (typeof createImageBitmap === 'function') return createImageBitmap(file);
-  // Older Safari has no createImageBitmap; decode through an <img> instead.
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const image = new Image();
-    image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
-    image.onerror = () => { URL.revokeObjectURL(url); reject(new Error('не удалось открыть файл')); };
-    image.src = url;
+function haButton(row, label, disabled, action) {
+  const button = haNode(row, 'button', 'btn secondary', label);
+  button.disabled = disabled || haSaving;
+  button.onclick = action;
+  return button;
+}
+let haPages = [], pageIndex = 0, selected = 0;
+const haSnapshot = new Map();
+const isButton = id => /^(button|input_button)\./.test(id);
+const serializeHa = () => JSON.stringify({pages:haPages});
+function unpackHa(data) {
+  if (!Array.isArray(data)) return data.pages;
+  return [{title:'Дом', cards:data.map((c,i) => ({...c, box:data.length > 5 ?
+    [i%4, Math.floor(i/4), 1, 1] : [0,i,4,1]}))}];
+}
+function haDirty() {
+  const json = serializeHa(), bytes = new TextEncoder().encode(json).length;
+  const disabled = haSaving || haSaved === null || haSaved === json;
+  $('ha-undo').disabled = disabled;
+  $('ha-apply').disabled = disabled || bytes > 3500 || haPages.some(p => !p.title.trim());
+  $('ha-bytes').textContent = (haSaved !== json ? 'Есть изменения · ' : '') + bytes + ' / 3500 байт';
+  $('ha-bytes').classList.toggle('over', bytes > 3500);
+}
+function freeBox([x,y,w,h], cards, except) {
+  return x>=0 && y>=0 && w>0 && h>0 && x+w<=4 && y+h<=5 && cards.every(c => {
+    const [a,b,u,v]=c.box;
+    return c===except || x+w<=a || a+u<=x || y+h<=b || b+v<=y;
   });
 }
-
-$('avatar-file').addEventListener('change', async (event) => {
-  const file = event.target.files[0];
-  avatarPixels = null;
-  $('avatar-upload').disabled = true;
-  if (!file) return;
-  $('avatar-status').textContent = 'Готовлю изображение…';
+function space(cards) {
+  for (let y=0;y<5;y++) for(let x=0;x<4;x++) {
+    if (freeBox([x,y,1,1],cards)) return [x,y,1,1];
+  }
+}
+function newPanel() {
+  if(haPages.length>=8) { showToast('Максимум 8 панелей',true); return false; }
+  haPages.push({title:'Панель '+(haPages.length+1),cards:[]});
+  pageIndex=haPages.length-1;
+  selected=0;
+  haCards=haPages[pageIndex].cards;
+  return true;
+}
+function addHa(id) {
+  if(!space(haCards) && !newPanel()) return;
+  selected=haCards.length;
+  haCards.push({id,name:'',box:space(haCards)});
+  drawHaCards();
+  showToast('Добавлено · '+haPages[pageIndex].title);
+}
+function placeTile(node,[x,y,w,h]) {
+  Object.assign(node.style,{left:x*166/658*100+'%',top:y*66/322*100+'%',
+    width:(w*166-6)/658*100+'%',height:(h*66-8)/322*100+'%'});
+}
+function changeBox(card,box) {
+  if(freeBox(box,haCards,card)) card.box=box;
+  else {
+    const other=haCards.find(c=>c!==card && c.box.every((n,i)=>n===box[i]));
+    if(other && card.box[2]===box[2] && card.box[3]===box[3]) {
+      other.box=card.box; card.box=box;
+    } else showToast('Нужно свободное место в пределах панели',true);
+  }
+  drawHaCards();
+}
+function dragHa(e,card,index,node) {
+  if(haSaving || !e.isPrimary || e.button!==0) return;
+  const resize=e.target.tagName==='I', r=$('ha-grid').getBoundingClientRect();
+  const [x,y,w,h]=card.box;
+  let next=card.box;
+  node.setPointerCapture(e.pointerId);
+  node.style.zIndex=3;
+  node.onpointermove=ev=>{
+    const dx=Math.round((ev.clientX-e.clientX)*658/r.width/166);
+    const dy=Math.round((ev.clientY-e.clientY)*322/r.height/66);
+    next=resize?[x,y,Math.max(1,Math.min(4-x,w+dx)),Math.max(1,Math.min(5-y,h+dy))]:
+      [Math.max(0,Math.min(4-w,x+dx)),Math.max(0,Math.min(5-h,y+dy)),w,h];
+    node.classList.toggle('invalid',!freeBox(next,haCards,card) &&
+      !haCards.some(c=>c.box.every((n,i)=>n===next[i])));
+    placeTile(node,next);
+  };
+  node.onpointerup=()=>{selected=index;changeBox(card,next);};
+  node.onpointercancel=drawHaCards;
+}
+function tileText(tile,card) {
+  const data=haCatalog.get(card.id) || haSnapshot.get(card.id);
+  const state=data?.[2] ?? '—';
+  tile.children[0].textContent=card.name || data?.[1] || card.id;
+  const press=isButton(card.id) && state!=='unavailable';
+  tile.children[1].textContent=press?'Нажать':state;
+  tile.children[1].style.color=press || ['on','home','playing'].includes(state)?'#5be7ae':'';
+}
+function refreshValues() {
+  document.querySelectorAll('#ha-grid .ha-tile').forEach((node,i)=>tileText(node,haCards[i]));
+}
+async function previewHa(refresh=false) {
   try {
-    const bitmap = await decodeImage(file);
-    const canvas = document.createElement('canvas');
-    canvas.width = AVATAR_SIZE;
-    canvas.height = AVATAR_SIZE;
-    const ctx = canvas.getContext('2d');
-    const scale = Math.max(AVATAR_SIZE / bitmap.width, AVATAR_SIZE / bitmap.height);
-    const width = Math.round(bitmap.width * scale);
-    const height = Math.round(bitmap.height * scale);
-    ctx.drawImage(bitmap, Math.round((AVATAR_SIZE - width) / 2), Math.round((AVATAR_SIZE - height) / 2), width, height);
-    const source = ctx.getImageData(0, 0, AVATAR_SIZE, AVATAR_SIZE).data;
-    const out = new Uint8Array(AVATAR_SIZE * AVATAR_SIZE * 2);
-    for (let i = 0, o = 0; i < source.length; i += 4, o += 2) {
-      const value = ((source[i] >> 3) << 11) | ((source[i + 1] >> 2) << 5) | (source[i + 2] >> 3);
-      out[o] = value & 0xff;
-      out[o + 1] = value >> 8;
+    const version=haGeneration;
+    let values=await api(refresh?'POST':'GET',haPath+'/preview');
+    for(let i=0;refresh && i<4;i++) {
+      await new Promise(resolve=>setTimeout(resolve,1200));
+      if(version!==haGeneration) return;
+      values=await api('GET',haPath+'/preview');
+      if(values.length) break;
     }
-    avatarPixels = out;
-    $('avatar-upload').disabled = false;
-    $('avatar-status').textContent = 'Фото готово: ' + fmtBytes(out.length) + '. Нажмите «Загрузить на плату».';
-  } catch (e) {
-    $('avatar-status').textContent = 'Не удалось прочитать изображение: ' + e.message;
-  } finally {
-    event.target.value = '';
+    if(version!==haGeneration) return;
+    for(const {id,name,state} of values){
+      haSnapshot.set(id,[id,name,state]);
+      if(haCatalog.has(id)) haCatalog.get(id)[2]=state;
+    }
+    refreshValues();
+  } catch(e) { if(refresh) showToast(e.message,true); }
+}
+function showPanel(index) {
+  pageIndex=index; selected=0; drawHaCards();
+}
+function drawHaCards() {
+  if(!haPages.length) return;
+  const panel=haPages[pageIndex], count=haPages.length;
+  haCards=panel.cards;
+  selected=Math.max(0,Math.min(selected,haCards.length-1));
+  const card=haCards[selected];
+  const tabs=$('ha-tabs'), grid=$('ha-grid'), edit=$('ha-edit'), pager=$('ha-pager');
+  for(const box of [tabs,grid,edit,pager]) box.replaceChildren();
+  $('ha-heading').textContent=panel.title;
+  $('ha-count').textContent=haCards.length+' / 20';
+  $('ha-stats').textContent=haCards.length?'Сущностей: '+haCards.length:'Добавьте карточки в веб-панели HA';
+  haPages.forEach((page,i)=>{
+    const tab=haButton(tabs,page.title,false,()=>showPanel(i));
+    if(i===pageIndex) tab.className='btn';
+  });
+  haButton(tabs,'+ Панель',count>=8,()=>{if(newPanel()) drawHaCards();});
+  if(count>1) {
+    haButton(pager,'‹',false,()=>showPanel((pageIndex+count-1)%count));
+    haNode(pager,'span','',(pageIndex+1)+'/'+count);
+    haButton(pager,'›',false,()=>showPanel((pageIndex+1)%count));
   }
-});
-
-$('avatar-upload').addEventListener('click', async () => {
-  if (!avatarPixels) return;
-  const btn = $('avatar-upload');
-  btn.disabled = true;
-  $('avatar-status').textContent = 'Загрузка…';
-  try {
-    const response = await fetch('/api/v1/avatar', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'X-Panel-Request': '1', 'Content-Type': 'application/octet-stream' },
-      body: avatarPixels
-    });
-    const data = await response.json().catch(() => null);
-    if (!response.ok) throw new Error((data && data.error) || ('HTTP ' + response.status));
-    $('avatar-status').textContent = 'Сохранено; перезагрузите плату, чтобы фото появилось на экране.';
-    showToast('Аватар сохранён');
-    loadAvatar();
-  } catch (e) {
-    $('avatar-status').textContent = 'Ошибка: ' + e.message;
-  } finally {
-    btn.disabled = false;
+  haButton(pager,'↻',false,()=>previewHa(true)).title='Обновить значения активной панели платы';
+  for(let y=0;y<5;y++) for(let x=0;x<4;x++) placeTile(haNode(grid,'div','cell'),[x,y,1,1]);
+  haCards.forEach((c,i)=>{
+    const [, ,w,h]=c.box;
+    const tile=haNode(grid,'button','ha-tile'+(w===1||h>1?' stack':'')+(h>1?' big':'')+(i===selected?' chosen':''));
+    tile.disabled=haSaving;
+    placeTile(tile,c.box);
+    haNode(tile,'span','');haNode(tile,'span','');
+    tileText(tile,c);
+    if(i===selected) haNode(tile,'i','');
+    tile.onpointerdown=e=>dragHa(e,c,i,tile);
+    tile.onclick=e=>{if(!e.detail){selected=i;drawHaCards();}};
+  });
+  function field(label,value,max,onInput) {
+    const input=haNode(haNode(edit,'label','',label),'input','');
+    input.value=value; input.disabled=haSaving; input.maxLength=max;
+    input.oninput=()=>{onInput(input.value);haDirty();};
+    return input;
   }
-});
-
-$('avatar-clear').addEventListener('click', async () => {
-  if (!confirm('Вернуть встроенный аватар? Фото будет удалено с платы.')) return;
+  field('Название панели',panel.title,24,value=>{
+    panel.title=value; $('ha-heading').textContent=value;tabs.children[pageIndex].textContent=value;
+  });
+  if(card) {
+    const input=field('Подпись плитки',card.name,48,value=>{card.name=value;refreshValues();});
+    input.placeholder=haCatalog.get(card.id)?.[1] || 'Имя из HA';
+    const info=haNode(edit,'span','hint',card.id);
+    info.style.overflowWrap='anywhere';
+    const size=haNode(edit,'div','row');
+    for(const [pos,label,max] of [[2,'Ширина',4],[3,'Высота',5]]) {
+      const select=haNode(haNode(size,'label','',label),'select','');
+      for(let n=1;n<=max;n++) select.add(new Option(n,n));
+      select.value=card.box[pos];select.disabled=haSaving;
+      select.onchange=()=>{
+        const box=card.box.slice();box[pos]=Number(select.value);
+        box[0]=Math.min(box[0],4-box[2]);box[1]=Math.min(box[1],5-box[3]);
+        changeBox(card,box);
+      };
+    }
+    const move=haNode(edit,'div','row');
+    for(const [label,dx,dy] of [['←',-1,0],['↑',0,-1],['↓',0,1],['→',1,0]]){
+      const [x,y,w,h]=card.box;
+      haButton(move,label,x+dx<0||y+dy<0||x+w+dx>4||y+h+dy>5,()=>changeBox(card,[x+dx,y+dy,w,h]));
+    }
+    if(count>1){
+      const target=haNode(edit,'select','');
+      target.disabled=haSaving;target.add(new Option('Перенести на…',''));
+      haPages.forEach((p,i)=>{if(i!==pageIndex)target.add(new Option(p.title,i));});
+      target.onchange=()=>{
+        if(target.value==='') return;
+        const dest=Number(target.value), list=haPages[dest].cards, box=space(list);
+        if(!box || list.some(c=>c.id===card.id)){
+          showToast('Нет места или сущность уже добавлена',true);target.value='';return;
+        }
+        haCards.splice(selected,1);card.box=box;selected=list.length;list.push(card);
+        pageIndex=dest;drawHaCards();
+      };
+    }
+    haButton(edit,'Удалить плитку',false,()=>{haCards.splice(selected,1);drawHaCards();});
+  } else haNode(edit,'span','hint','Выберите сущности в каталоге ниже.');
+  if(count>1) haButton(edit,'Удалить панель',false,()=>{
+    if(panel.cards.length && !confirm('Удалить панель вместе с её плитками?'))return;
+    haPages.splice(pageIndex,1);showPanel(Math.max(0,pageIndex-1));
+  });
+  haDirty();drawHaCatalog();
+}
+function drawHaCatalog() {
+  const list = $('ha-list');
+  list.replaceChildren();
+  const query = $('ha-search').value.trim().toLowerCase();
+  const kind=$('ha-kind').value;
+  const match=id=>!kind || (kind==='button'?isButton(id):kind==='sensor'?/^(binary_)?sensor\./.test(id):/^(light|switch|fan|input_boolean)\./.test(id));
+  const rows = [...haCatalog.values()].filter(([id, name]) => match(id) && (id + ' ' + name).toLowerCase().includes(query));
+  if (haLoading || haCatalog.size) $('ha-found').textContent =
+    (haLoading ? 'Загрузка… ' : '') + 'Найдено ' + rows.length + ' из ' + haCatalog.size;
+  for (const [id, name, state] of rows.slice(0, haLimit)) {
+    const row = haNode(list, 'div', 'station');
+    const info = haNode(row, 'div', 'info');
+    haNode(info, 'div', 'name', name + ' · ' + (isButton(id)?'Кнопка':state)).style.overflowWrap = 'anywhere';
+    haNode(info, 'div', 'url', id);
+    const added = haCards.some(c => c.id === id);
+    haButton(row, added ? 'Добавлено' : 'Добавить', added || haSaved === null,
+      () => addHa(id));
+  }
+  $('ha-more').hidden = rows.length <= haLimit;
+}
+function clearHaCatalog() {
+  ++haGeneration;
+  haCatalog.clear();
+  haLoading = $('ha-fetch').disabled = false;
+  $('ha-found').textContent = 'Загрузите список с сохранёнными настройками.';
+  drawHaCatalog();
+}
+$('ha-kind').onchange = $('ha-search').oninput = () => { haLimit = 25; drawHaCatalog(); };
+$('ha-more').onclick = () => { haLimit += 25; drawHaCatalog(); };
+$('ha-fetch').onclick = async () => {
+  clearHaCatalog();
+  const version = haGeneration;
+  haLoading = $('ha-fetch').disabled = true;
+  drawHaCatalog();
   try {
-    await api('DELETE', '/api/v1/avatar');
-    avatarPixels = null;
-    $('avatar-upload').disabled = true;
-    $('avatar-status').textContent = 'Сохранено; перезагрузите плату, чтобы вернулся встроенный аватар.';
-    showToast('Фото удалено');
-    loadAvatar();
+    let offset = 0;
+    while (true) {
+      const rows = await api('POST', haPath + '/entities', {offset});
+      if (version !== haGeneration) return;
+      for (const row of rows) haCatalog.set(row[0], row);
+      offset += rows.length;
+      refreshValues();
+      drawHaCatalog();
+      if (rows.length < 80) break;
+    }
+    if (!offset) $('ha-found').textContent = 'В HA нет сущностей.';
+  } catch (e) {
+    if (version === haGeneration) { clearHaCatalog(); $('ha-found').textContent = e.message; }
+  } finally {
+    if (version === haGeneration) {
+      haLoading = $('ha-fetch').disabled = false;
+      drawHaCatalog();
+    }
+  }
+};
+$('ha-undo').onclick = () => { haPages = JSON.parse(haSaved).pages; showPanel(Math.min(pageIndex,haPages.length-1)); };
+$('ha-apply').onclick = async () => {
+  haSaving = true;
+  drawHaCards();
+  try {
+    const saved = await api('PUT', haPath + '/dashboard', {pages:haPages});
+    haPages = saved.pages;
+    haSaved = serializeHa();
+    showToast('Дашборд сохранён на плате');
   } catch (e) { showToast(e.message, true); }
-});
+  finally { haSaving = false; drawHaCards(); }
+};
 
 async function loadHa() {
   try {
     const c = await api('GET', '/api/v1/home-assistant');
+    if (haSaved === null) {
+      const cards = await api('GET', haPath + '/dashboard');
+      if (haSaved === null) {
+        haPages = unpackHa(cards);
+        haSaved = serializeHa();
+        previewHa();
+        drawHaCards();
+      }
+    }
     $('ha-url').value = c.url || '';
     $('ha-token').value = '';
     $('ha-token-state').textContent = c.has_token ? 'Токен сохранён на устройстве (не отображается).' : 'Токен не задан.';
@@ -695,6 +930,9 @@ $('ha-save').addEventListener('click', async () => {
     $('ha-token').value = '';
     $('ha-result').textContent = '';
     showToast('Настройки Home Assistant сохранены');
+    haSnapshot.clear();
+    clearHaCatalog();
+    refreshValues();
     loadHa();
   } catch (e) { showToast(e.message, true); }
 });
@@ -703,6 +941,9 @@ $('ha-clear').addEventListener('click', async () => {
   try {
     await api('PUT', '/api/v1/home-assistant', { token: '' });
     showToast('Токен удалён');
+    haSnapshot.clear();
+    clearHaCatalog();
+    refreshValues();
     loadHa();
   } catch (e) { showToast(e.message, true); }
 });
@@ -1177,8 +1418,8 @@ document.querySelectorAll('nav button').forEach((button) => {
     activeTab = button.dataset.tab;
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b === button));
     document.querySelectorAll('.tab').forEach(tab => tab.classList.toggle('active', tab.id === 'tab-' + activeTab));
-    if (activeTab === 'device') { loadStatus(); loadWakeWord(); loadAvatar(); }
-    if (activeTab === 'ha') loadHa();
+    if (activeTab === 'device') { loadStatus(); loadWakeWord(); }
+    if (activeTab === 'ha') { loadHa(); if (haSaved && haCards.length) previewHa(true); }
     if (activeTab === 'radio') { loadStations(); loadPlayback(); }
     if (activeTab === 'weather') loadWeather();
   });
@@ -1186,7 +1427,6 @@ document.querySelectorAll('nav button').forEach((button) => {
 
 loadStatus();
 loadWakeWord();
-loadAvatar();
 loadHa();
 loadStations();
 loadWeather();

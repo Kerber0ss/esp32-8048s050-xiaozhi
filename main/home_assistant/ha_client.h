@@ -1,28 +1,30 @@
-#ifndef HA_CLIENT_H
-#define HA_CLIENT_H
+#pragma once
 
 #include <string>
 #include <vector>
+#include "cjson_utils.h"
 
 namespace ha {
-
+struct Box {
+    int x = 0, y = 0, w = 4, h = 1;
+};
+struct Panel {
+    int index = 0, count = 1;
+    std::string title = "Дом";
+};
 struct Entity {
     std::string entity_id;
     std::string name;
     std::string state;
-    bool can_toggle = false;  // light/switch/input_boolean/scene-like domains
+    bool can_toggle = false;
+    Box box{};
+    bool button = false;
 };
 
-// Loads the entity list from the configured Home Assistant. The URL and token
-// come from the panel storage; nothing is cached in NVS here.
-bool FetchEntities(std::vector<Entity>* out, std::string* error);
-
-// Calls <domain>.toggle with the entity id. Used by the touch screen and MCP.
-bool Toggle(const std::string& entity_id, std::string* error);
-
-// Last successful list, so the screen can redraw without a network round trip.
-std::vector<Entity> GetCachedEntities();
-
+bool ValidateDashboard(const cJSON* cards, std::string& error);
+CJsonUniquePtr Catalog(int offset, std::string& error);
+void Invalidate();
+void RefreshAsync(const std::string& toggle_id = {});
+void ChangePanel(int delta);
+std::vector<Entity> GetCachedEntities(std::string& status, Panel* page = nullptr);
 }  // namespace ha
-
-#endif  // HA_CLIENT_H

@@ -158,57 +158,34 @@ panel and its wake-word API were verified on the physical board. The web panel
 does not expose the pairing code; it is shown on the device display only
 (see below).
 
-## Experimental avatar-storage variant
+## Touch settings and local music
 
-`esp32-8048s050c-voice-avatar-storage` is the standard voice build with a
-different partition table, prepared for the single-avatar storage step:
+The settings page adjusts volume and backlight in five-point steps and
+offers light and dark themes. Sunton's custom idle cards retain their fixed
+palette. Press reboot twice within five seconds to restart. Wi-Fi opens a
+keyboard for a 2.4 GHz SSID and password. Cycle through saved networks with
+«Сохранённые». Leaving the password blank reuses an existing credential or
+selects an open network for a new SSID. Saving reboots and prefers that SSID.
 
-```sh
-python scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice-avatar-storage --language ru-RU
-```
+The music note opens a separate MP3 page. SD is deliberately **disabled**.
+GPIO11–13 remain dedicated to INMP441. No SPI probe, filesystem mount or
+74HC4053N control is present. The future storage provider in
+`main/radio/mp3_library.h` must own hardware arbitration, mount lifetime,
+bounded cached directory pages and file reads. The player accepts relative
+MP3 paths and reuses the radio decoder and voice interruption path. Local
+files never enter the station catalog. MCP tools `self.mp3.list`,
+`self.mp3.play` and `self.mp3.stop` are hidden while storage is unavailable
+at tool registration. Verify actual playback after the hardware change.
 
-It packages the same settings and the same 8 WakeNet models as the voice
-variant. The only difference is `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME`
-pointing at `partitions/v2/16m_sunton_avatar.csv`:
+## Legacy partition layout
 
-- Everything from `nvs` through `ota_1` keeps the name, type, subtype,
-  offset and size of the standard `partitions/v2/16m.csv`: the OTA slots
-  stay at `0x20000`/`0x410000` with `0x3f0000` each. The identical slot
-  geometry preserves the OTA layout, but it is not by itself a compatibility
-  guarantee for app-only updates between the two tables, whose assets sizes
-  differ.
-- `assets` keeps offset `0x800000` but shrinks from 8 MiB to `0x780000`
-  (7.5 MiB). The voice build packs about 3.5 MiB of assets, so the smaller
-  partition still fits with room to spare.
-- The new tail `avatar_data` (`data`/`nvs`, offset `0xf80000`, size
-  `0x80000` = 512 KiB, ending exactly at `0x1000000`) holds the user avatar
-  as one NVS blob: 320×320 RGB565, 204 800 bytes, well under the NVS blob
-  limit of 508 000 bytes. 512 KiB leaves room for the working copy, the new
-  copy during an in-place replacement and NVS page overhead. This is not
-  the Wi-Fi/panel NVS partition at `0x9000` (16 KiB), which keeps its own
-  data and error handling; the avatar partition is opened by its label
-  (`main/avatar_storage.cc`). Error behavior: a missing, short or mismatched
-  blob falls back to the built-in avatar without erasing anything; the
-  partition is erased only when NVS itself cannot open it
-  (`ESP_ERR_NVS_NO_FREE_PAGES`, `ESP_ERR_NVS_NEW_VERSION_FOUND`). Power-loss
-  recovery still needs a bench check.
-
-The image is experimental and meant for a clean USB bench stand:
-
-- Install it like the first voice installation: the full image
-  `build/merged-binary.bin` at `0x0`. An app-only update — a manual
-  `write-flash` at the app-slot address (for example `0x20000`, which is
-  `ota_0`) or an OTA write to the inactive slot — never touches the
-  partition table at `0x8000`, so switching layouts requires the full image.
-- Do not flash it over a working board: the assets geometry differs from the
-  standard layout, so the usual OTA asset compatibility does not apply.
-  Migration and rollback are: export the needed data, erase the flash, and
-  reflash the chosen full image.
-- The avatar is uploaded from the local panel (`POST /api/v1/avatar`, raw
-  320×320 RGB565) and shown after a reboot instead of the animated built-in
-  face. The browser does the crop and the colour conversion, so the device
-  stores and draws raw pixels with no image decoder. The uploaded photo is
-  static: blinking and the talking mouth belong to the built-in avatar.
+The standard voice build uses `partitions/v2/16m.csv`. The existing
+`esp32-8048s050c-voice-avatar-storage` profile is retained for compatibility
+with `partitions/v2/16m_sunton_avatar.csv`. Its 512 KiB tail is unused.
+Neither build reads, uploads or erases user portraits. Both use the same
+built-in face and emotion set. Replacing them requires rebuilding the image.
+Keep the installed layout when updating. Matching OTA slots do not guarantee
+compatibility between the different assets partition sizes.
 
 ## First pairing screen
 
@@ -320,3 +297,12 @@ cycling full-screen white, red, blue, and green fields; UART showed normal boot
 and LCD initialization. The panel's built-in demo mode engages at low pixel
 clock. Moving the pixel clock to 16 MHz from `LCD_CLK_SRC_PLL240M` restored the
 diagnostic UI after flashing and resetting, with the speaker connected.
+
+## Cyrillic glyph coverage
+
+The Sunton 16 and 30 px labels use a fallback for Cyrillic letters missing
+from the upstream basic subset. `sun_extra_16.c` and `sun_extra_30.c` use
+Noto Sans Regular from `@fontsource/noto-sans` 6.0.0 (Cyrillic, weight 400),
+licensed under [SIL OFL 1.1](NotoSans-OFL.txt). Decompress the WOFF2 to
+`NotoSans.ttf`, run the command in each file header with lv_font_conv 1.5.3
+and apply clang-format. Keep the original managed font files unchanged.
