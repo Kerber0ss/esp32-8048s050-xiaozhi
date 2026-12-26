@@ -572,6 +572,7 @@ private:
     lv_obj_t* settings_ip_ = nullptr;
     lv_obj_t* settings_panel_ = nullptr;
     std::string settings_signature_;
+    unsigned ha_ticks_ = 0;
     std::string ha_signature_;
     std::vector<ha::Entity> ha_entities_;
     panel::WeatherConfig weather_config_cache_;
@@ -1246,9 +1247,8 @@ private:
         if (page_index_ == 2) {
             // Show what is cached and fetch in the background.
             RefreshHaPageLocked();
-            if (ha::GetCachedEntities().empty()) {
-                OnHaRefresh(nullptr);
-            }
+            ha_ticks_ = 0;
+            ha::RefreshAsync();
         }
     }
 
@@ -1577,13 +1577,7 @@ private:
 
     static void OnHaRefresh(lv_event_t* event) {
         (void)event;
-        Application::GetInstance().Schedule([]() {
-            std::vector<ha::Entity> entities;
-            std::string error;
-            if (!ha::FetchEntities(&entities, &error)) {
-                ESP_LOGW("SuntonVoice", "Home Assistant: %s", error.c_str());
-            }
-        });
+        ha::RefreshAsync();
     }
 
     static void OnHaEntityClicked(lv_event_t* event) {
@@ -1597,25 +1591,18 @@ private:
             return;
         }
         const std::string entity_id = self->ha_entities_[index - 1].entity_id;
-        Application::GetInstance().Schedule([entity_id]() {
-            std::string error;
-            if (ha::Toggle(entity_id, &error)) {
-                std::vector<ha::Entity> entities;
-                ha::FetchEntities(&entities, &error);
-            } else {
-                ESP_LOGW("SuntonVoice", "Home Assistant toggle: %s", error.c_str());
-            }
-        });
+        ha::RefreshAsync(entity_id);
     }
 
     void RefreshHaPageLocked() {
         if (ha_rows_ == nullptr) {
             return;
         }
-        auto entities = ha::GetCachedEntities();
-        std::string signature;
+        std::string status;
+        auto entities = ha::GetCachedEntities(status);
+        std::string signature = ":" + status;
         for (const auto& entity : entities) {
-            signature += entity.entity_id + "=" + entity.state + ";";
+            signature += entity.entity_id + ":" + entity.name + "=" + entity.state + ";";
         }
         if (signature == ha_signature_) {
             return;
@@ -1623,19 +1610,11 @@ private:
         ha_signature_ = signature;
         ha_entities_ = std::move(entities);
         lv_obj_clean(ha_rows_);
-        if (ha_entities_.empty()) {
-            if (ha_status_ != nullptr) {
-                lv_label_set_text(ha_status_,
-                                  "Список пуст. Задайте URL и токен в веб-панели и нажмите "
-                                  "«Обновить».");
-            }
-            return;
-        }
-        if (ha_status_ != nullptr) {
-            char text[64];
-            snprintf(text, sizeof(text), "Сущностей: %u",
-                     static_cast<unsigned>(ha_entities_.size()));
-            lv_label_set_text(ha_status_, text);
+        if (ha_status_) {
+            if (status.empty())
+                status = ha_entities_.empty() ? "Добавьте карточки в веб-панели HA"
+                                              : "Сущностей: " + std::to_string(ha_entities_.size());
+            lv_label_set_text(ha_status_, status.c_str());
         }
         for (size_t index = 0; index < ha_entities_.size(); ++index) {
             const ha::Entity& entity = ha_entities_[index];
@@ -2219,6 +2198,10 @@ private:
         UpdatePlayerLabelsLocked();
         if (page_index_ == 2) {
             RefreshHaPageLocked();
+            if (++ha_ticks_ >= 30) {
+                ha_ticks_ = 0;
+                ha::RefreshAsync();
+            }
         }
         if (page_index_ == 3) {
             RefreshSettingsLocked();

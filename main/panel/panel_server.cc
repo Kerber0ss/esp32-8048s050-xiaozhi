@@ -14,6 +14,7 @@
 #include "cjson_utils.h"
 #include "device_clock.h"
 #include "display.h"
+#include "home_assistant/ha_client.h"
 #include "radio/radio_player.h"
 #include "radio/radio_quality.h"
 #include "radio/radio_search.h"
@@ -672,6 +673,7 @@ esp_err_t HandlePutHa(httpd_req_t* req) {
     if (!PanelStorage::GetInstance().SaveHomeAssistant(url, token, &error)) {
         return SendError(req, "400 Bad Request", error);
     }
+    ha::Invalidate();
     CJsonUniquePtr root(BuildHaJson());
     if (!root) {
         return SendError(req, "500 Internal Server Error", "недостаточно памяти");
@@ -684,8 +686,8 @@ esp_err_t HandleTestHa(httpd_req_t* req) {
         return SendError(req, "400 Bad Request", "модуль Home Assistant выключен в панели");
     }
     auto& storage = PanelStorage::GetInstance();
-    HomeAssistantConfig config = storage.GetHomeAssistant();
-    std::string token = storage.GetHomeAssistantToken();
+    std::string token;
+    HomeAssistantConfig config = storage.GetHomeAssistant(&token);
 
     CJsonUniquePtr root(cJSON_CreateObject());
     if (!root) {
@@ -748,6 +750,45 @@ esp_err_t HandleTestHa(httpd_req_t* req) {
         message = "доступ запрещён";
     }
     return result(ok, status_code, message);
+}
+
+esp_err_t HandleHaCatalog(httpd_req_t* req) {
+    std::string error;
+    CJsonUniquePtr body(ParseJsonBody(req, error));
+    auto offset = cJSON_GetObjectItemCaseSensitive(body.get(), "offset");
+    if (!cJSON_IsNumber(offset) || offset->valuedouble != offset->valueint ||
+        offset->valueint < 0 || offset->valueint > 100000) {
+        return SendError(req, "400 Bad Request", "Неверное смещение");
+    }
+    auto rows = ha::Catalog(offset->valueint, error);
+    if (!rows)
+        return SendError(req, "502 Bad Gateway", error);
+    return SendJson(req, rows.get());
+}
+
+esp_err_t HandleHaDashboard(httpd_req_t* req) {
+    auto& storage = PanelStorage::GetInstance();
+    std::string error;
+    if (req->method == HTTP_GET) {
+        CJsonUniquePtr cards(cJSON_Parse(storage.GetHaDashboard().c_str()));
+        if (!ha::ValidateDashboard(cards.get(), error))
+            return SendError(req, "500 Internal Server Error", error);
+        return SendJson(req, cards.get());
+    }
+    if (!storage.GetModules().home_assistant)
+        return SendError(req, "400 Bad Request", "Модуль HA выключен");
+    CJsonUniquePtr cards(ParseJsonBody(req, error));
+    if (!ha::ValidateDashboard(cards.get(), error))
+        return SendError(req, "400 Bad Request", error);
+    CJsonStringUniquePtr json(cJSON_PrintUnformatted(cards.get()));
+    if (!json || strlen(json.get()) > 3500)
+        return SendError(req, "400 Bad Request",
+                         "Сократите список или подписи (максимум 3500 байт)");
+    if (!storage.SaveHaDashboard(json.get(), &error))
+        return SendError(req, "500 Internal Server Error", error);
+    ha::Invalidate();
+    ha::RefreshAsync();
+    return SendJson(req, cards.get());
 }
 
 // ---- radio endpoints ----
@@ -1554,6 +1595,9 @@ const HandlerEntry kHandlers[] = {
     {"/api/v1/home-assistant", HTTP_GET, HandleGetHa},
     {"/api/v1/home-assistant", HTTP_PUT, Guarded<HandlePutHa>},
     {"/api/v1/home-assistant/test", HTTP_POST, Guarded<HandleTestHa>},
+    {"/api/v1/home-assistant/entities", HTTP_POST, Guarded<HandleHaCatalog>},
+    {"/api/v1/home-assistant/dashboard", HTTP_GET, HandleHaDashboard},
+    {"/api/v1/home-assistant/dashboard", HTTP_PUT, Guarded<HandleHaDashboard>},
     {"/api/v1/radio", HTTP_GET, HandleGetRadio},
     {"/api/v1/radio/export", HTTP_GET, HandleExportRadio},
     {"/api/v1/radio/stations", HTTP_POST, Guarded<HandleCreateStation>},
@@ -1597,7 +1641,7 @@ void PanelServer::Start() {
     }
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = 80;
-    config.max_uri_handlers = 32;
+    config.max_uri_handlers = sizeof(kHandlers) / sizeof(kHandlers[0]);
     config.stack_size = 8192;
     config.max_open_sockets = 4;
     config.lru_purge_enable = true;

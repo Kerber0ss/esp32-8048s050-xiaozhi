@@ -173,6 +173,7 @@ button.btn:disabled{opacity:.5;cursor:default}
       <label>URL сервера<input id="ha-url" type="url" placeholder="http://192.168.1.10:8123" autocomplete="off"></label>
       <label>Долгосрочный токен<input id="ha-token" type="password" placeholder="введите новый токен" autocomplete="new-password"></label>
     </div>
+    <p class="hint">Проверка и загрузка используют сохранённые настройки. При смене адреса введите токен заново.</p>
     <p class="hint" id="ha-token-state">–</p>
     <div class="row" style="margin-top:12px">
       <button id="ha-save" class="btn">Сохранить</button>
@@ -180,6 +181,25 @@ button.btn:disabled{opacity:.5;cursor:default}
       <button id="ha-test" class="btn secondary">Проверить соединение</button>
     </div>
     <p class="hint" id="ha-result"></p>
+  </div>
+  <div class="card">
+    <h2>Дашборд на экране платы · <span id="ha-count">–</span></h2>
+    <p class="hint">Пустая подпись берётся из HA. Стрелки меняют порядок строк. Изменения применятся после сохранения.</p>
+    <div id="ha-cards"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn" id="ha-apply" disabled>Сохранить дашборд</button>
+      <button class="btn secondary" id="ha-undo" disabled>Отменить изменения</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Сущности Home Assistant</h2>
+    <div class="row">
+      <button id="ha-fetch" class="btn secondary">Загрузить из HA</button>
+      <input type="search" style="flex:1;min-width:180px" id="ha-search" placeholder="Поиск по имени или entity_id">
+    </div>
+    <p class="hint" id="ha-found" aria-live="polite">Сначала сохраните URL и токен.</p>
+    <div id="ha-list"></div>
+    <button hidden class="btn secondary" id="ha-more">Показать ещё</button>
   </div>
 </section>
 
@@ -678,9 +698,129 @@ $('avatar-clear').addEventListener('click', async () => {
   } catch (e) { showToast(e.message, true); }
 });
 
+const haPath = '/api/v1/home-assistant';
+let haCards = [], haSaved = null, haCatalog = new Map(), haLimit = 25;
+let haLoading = false, haSaving = false, haGeneration = 0;
+
+function haNode(parent, tag, cls, text) {
+  const node = document.createElement(tag);
+  node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  parent.appendChild(node);
+  return node;
+}
+function haButton(row, label, disabled, action) {
+  const button = haNode(row, 'button', 'btn secondary', label);
+  button.disabled = disabled || haSaving;
+  button.onclick = action;
+  return button;
+}
+function haDirty() {
+  const disabled = haSaving || haSaved === null || haSaved === JSON.stringify(haCards);
+  $('ha-apply').disabled = $('ha-undo').disabled = disabled;
+}
+function drawHaCards() {
+  const box = $('ha-cards');
+  box.replaceChildren();
+  $('ha-count').textContent = haCards.length + ' / 20';
+  if (!haCards.length) haNode(box, 'p', 'hint', haSaved === null ? 'Загрузка…' : 'Добавьте сущности из списка ниже.');
+  haCards.forEach((card, index) => {
+    const row = haNode(box, 'div', 'station');
+    const info = haNode(row, 'label', 'info');
+    haNode(info, 'span', 'url', card.id);
+    const input = haNode(info, 'input', '');
+    input.placeholder = haCatalog.get(card.id)?.[1] || 'Имя из HA';
+    input.value = card.name;
+    input.disabled = haSaving;
+    input.maxLength = 96;
+    input.oninput = () => { card.name = input.value; haDirty(); };
+    function move(to) {
+      haCards.splice(index, 1);
+      haCards.splice(to, 0, card);
+      drawHaCards();
+    }
+    haButton(row, '↑', !index, () => move(index - 1)).title = 'Выше';
+    haButton(row, '↓', index === haCards.length - 1, () => move(index + 1)).title = 'Ниже';
+    haButton(row, 'Удалить', false, () => { haCards.splice(index, 1); drawHaCards(); });
+  });
+  haDirty();
+  drawHaCatalog();
+}
+function drawHaCatalog() {
+  const list = $('ha-list');
+  list.replaceChildren();
+  const query = $('ha-search').value.trim().toLowerCase();
+  const rows = [...haCatalog.values()].filter(([id, name]) => (id + ' ' + name).toLowerCase().includes(query));
+  if (haLoading || haCatalog.size) $('ha-found').textContent =
+    (haLoading ? 'Загрузка… ' : '') + 'Найдено ' + rows.length + ' из ' + haCatalog.size;
+  for (const [id, name, state] of rows.slice(0, haLimit)) {
+    const row = haNode(list, 'div', 'station');
+    const info = haNode(row, 'div', 'info');
+    haNode(info, 'div', 'name', name + ' · ' + state).style.overflowWrap = 'anywhere';
+    haNode(info, 'div', 'url', id);
+    const added = haCards.some(c => c.id === id);
+    haButton(row, added ? 'Добавлено' : 'Добавить', added || haCards.length >= 20 || haSaved === null,
+      () => { haCards.push({id, name: ''}); drawHaCards(); });
+  }
+  $('ha-more').hidden = rows.length <= haLimit;
+}
+function clearHaCatalog() {
+  ++haGeneration;
+  haCatalog.clear();
+  haLoading = $('ha-fetch').disabled = false;
+  $('ha-found').textContent = 'Загрузите список с сохранёнными настройками.';
+  drawHaCatalog();
+}
+$('ha-search').oninput = () => { haLimit = 25; drawHaCatalog(); };
+$('ha-more').onclick = () => { haLimit += 25; drawHaCatalog(); };
+$('ha-fetch').onclick = async () => {
+  clearHaCatalog();
+  const version = haGeneration;
+  haLoading = $('ha-fetch').disabled = true;
+  drawHaCatalog();
+  try {
+    let offset = 0;
+    while (true) {
+      const rows = await api('POST', haPath + '/entities', {offset});
+      if (version !== haGeneration) return;
+      for (const row of rows) haCatalog.set(row[0], row);
+      offset += rows.length;
+      drawHaCatalog();
+      if (rows.length < 80) break;
+    }
+    if (!offset) $('ha-found').textContent = 'В HA нет сущностей.';
+  } catch (e) {
+    if (version === haGeneration) { clearHaCatalog(); $('ha-found').textContent = e.message; }
+  } finally {
+    if (version === haGeneration) {
+      haLoading = $('ha-fetch').disabled = false;
+      drawHaCatalog();
+    }
+  }
+};
+$('ha-undo').onclick = () => { haCards = JSON.parse(haSaved); drawHaCards(); };
+$('ha-apply').onclick = async () => {
+  haSaving = true;
+  drawHaCards();
+  try {
+    haCards = await api('PUT', haPath + '/dashboard', haCards);
+    haSaved = JSON.stringify(haCards);
+    showToast('Дашборд сохранён на плате');
+  } catch (e) { showToast(e.message, true); }
+  finally { haSaving = false; drawHaCards(); }
+};
+
 async function loadHa() {
   try {
     const c = await api('GET', '/api/v1/home-assistant');
+    if (haSaved === null) {
+      const cards = await api('GET', haPath + '/dashboard');
+      if (haSaved === null) {
+        haCards = cards;
+        haSaved = JSON.stringify(cards);
+        drawHaCards();
+      }
+    }
     $('ha-url').value = c.url || '';
     $('ha-token').value = '';
     $('ha-token-state').textContent = c.has_token ? 'Токен сохранён на устройстве (не отображается).' : 'Токен не задан.';
@@ -695,6 +835,7 @@ $('ha-save').addEventListener('click', async () => {
     $('ha-token').value = '';
     $('ha-result').textContent = '';
     showToast('Настройки Home Assistant сохранены');
+    clearHaCatalog();
     loadHa();
   } catch (e) { showToast(e.message, true); }
 });
@@ -703,6 +844,7 @@ $('ha-clear').addEventListener('click', async () => {
   try {
     await api('PUT', '/api/v1/home-assistant', { token: '' });
     showToast('Токен удалён');
+    clearHaCatalog();
     loadHa();
   } catch (e) { showToast(e.message, true); }
 });
