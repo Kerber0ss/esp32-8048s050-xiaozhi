@@ -112,6 +112,7 @@ button.btn:disabled{opacity:.5;cursor:default}
   <button data-tab="device" class="active">Устройство</button>
   <button data-tab="ha">Home Assistant</button>
   <button data-tab="radio">Радио</button>
+  <button data-tab="radar">Радар</button>
   <button data-tab="weather">Погода</button>
 </nav>
 <main>
@@ -299,6 +300,22 @@ button.btn:disabled{opacity:.5;cursor:default}
   </div>
 </section>
 
+<section id="tab-radar" class="tab">
+  <div class="card">
+    <h2>Район наблюдения</h2>
+    <p class="hint">Карта показывает всю Украину. Сводка справа относится только к выбранному району.</p>
+    <div class="grid">
+      <label>Область<select id="radar-region" disabled></select></label>
+      <label>Район<select id="radar-district" disabled></select></label>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <button class="btn" id="radar-save" disabled>Сохранить</button>
+      <span class="hint" id="radar-result" role="status"></span>
+    </div>
+    <p class="hint">Красный и жёлтый обозначают уровень тревоги. Круглая отметка означает, что курс неизвестен.
+    Время обновления показано в часовом поясе платы. Источник — <a href="https://neptun.in.ua/" target="_blank" rel="noopener" style="color:var(--accent)">NEPTUN</a>.</p>
+  </div>
+</section>
 <section id="tab-weather" class="tab">
   <div class="card">
     <h2>Погода</h2>
@@ -339,6 +356,54 @@ $('web-theme').onchange = e => {
   webTheme = e.target.value;
   paintWeb();
   try { localStorage.setItem('web-theme', webTheme); } catch {}
+};
+const region=$('radar-region'), district=$('radar-district'), radarSave=$('radar-save'), radarResult=$('radar-result');
+let areas=[], radarSaved='', radarBusy=false;
+function radarChanged() {
+  radarSave.disabled=radarBusy || (region.value && !district.value) || district.value===radarSaved;
+  radarResult.textContent='';
+}
+function fillDistricts() {
+  district.replaceChildren(new Option('Выберите район',''));
+  const rows=areas.filter(([id,,parent])=>id!==parent && parent===region.value);
+  if(region.value && !rows.length) rows.push(areas.find(([id])=>id===region.value));
+  for(const [id,name] of rows) district.add(new Option(name,id));
+  if(rows.length===1)district.value=rows[0][0];
+  district.disabled=radarBusy || !region.value;
+  radarChanged();
+}
+region.onchange=fillDistricts;
+district.onchange=radarChanged;
+async function loadRadar(){
+  if(radarBusy || areas.length)return;
+  radarBusy=true;
+  radarResult.textContent='Загрузка…';
+  try {
+    const data=await api('GET','/api/v1/radar');
+    areas=data.areas.sort((a,b)=>a[1].localeCompare(b[1],'uk'));
+    radarSaved=data.district;
+    region.replaceChildren(new Option('Без района',''));
+    for(const [id,name,parent] of areas)if(id===parent) region.add(new Option(name,id));
+    region.value=areas.find(([id])=>id===radarSaved)?.[2] || '';
+    radarBusy=false;region.disabled=false;
+    fillDistricts();
+    district.value=radarSaved;
+    radarChanged();
+  }catch(e){radarResult.textContent=e.message;}
+  finally{radarBusy=false;}
+}
+radarSave.onclick=async()=>{
+  radarBusy=region.disabled=district.disabled=radarSave.disabled=true;
+  let message;
+  try{
+    const data=await api('PUT','/api/v1/radar',{district:district.value});
+    radarSaved=data.district;
+    message='Сохранено на устройстве';
+  }catch(e){message=e.message;}
+  finally{
+    radarBusy=region.disabled=false;district.disabled=!region.value;
+    radarChanged();radarResult.textContent=message;
+  }
 };
 let activeTab = 'device';
 let toastTimer = null;
@@ -1497,6 +1562,7 @@ document.querySelectorAll('nav button').forEach((button) => {
     if (activeTab === 'device') { loadStatus(); loadWakeWord(); }
     if (activeTab === 'ha') { loadHa(); if (haSaved && haCards.length) previewHa(true); }
     if (activeTab === 'radio') { loadStations(); loadPlayback(); }
+    if (activeTab === 'radar') loadRadar();
     if (activeTab === 'weather') loadWeather();
   });
 });

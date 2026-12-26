@@ -51,6 +51,8 @@ def generate(path):
     print(f"constexpr int kWidth={width}, kHeight={height};")
     print(f"constexpr double kLeft={left}, kTop={top}, kScale={scale};")
     print("constexpr const char* kIds[] = {", ",\n".join(json.dumps(i, ensure_ascii=False) for i in ids), "};")
+    names = [""] + [f["properties"]["name"] for f in features]
+    print("constexpr const char* kNames[] = {", ",\n".join(json.dumps(i, ensure_ascii=False) for i in names), "};")
     for name, values in [("kParents", parents), ("kRuns", runs)]:
         print("constexpr unsigned char", name, "[] = {")
         for start in range(0, len(values), 30):

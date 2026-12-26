@@ -165,6 +165,25 @@ HomeAssistantConfig PanelStorage::GetHomeAssistant(std::string* secret) {
     return config;
 }
 
+std::string PanelStorage::GetRadarDistrict() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::string id;
+    ReadStringFrom("radar", "district", id);
+    return id;
+}
+
+bool PanelStorage::SaveRadarDistrict(const std::string& district, std::string* error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    nvs_handle_t handle = 0;
+    if (nvs_open("radar", NVS_READWRITE, &handle) != ESP_OK) {
+        *error = "Не удалось открыть настройки радара";
+        return false;
+    }
+    bool ok = SetString(handle, "district", district, error) && Commit(handle, error);
+    nvs_close(handle);
+    return ok;
+}
+
 std::string PanelStorage::GetHaDashboard() {
     std::lock_guard<std::mutex> lock(mutex_);
     std::string json;

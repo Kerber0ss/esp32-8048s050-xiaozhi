@@ -1949,7 +1949,9 @@ private:
     }
 
     lv_obj_t *page_radar_ = nullptr, *map_canvas_ = nullptr, *radar_status_ = nullptr,
-             *radar_stats_ = nullptr;
+             *radar_duration_ = nullptr, *radar_name_ = nullptr, *radar_time_ = nullptr;
+    lv_obj_t* radar_values_[6]{};
+    int radar_minutes_ = -1;
     uint16_t* map_pixels_ = nullptr;
     radar::Frame radar_frame_{};
     unsigned last_map_serial_ = 0;
@@ -1966,17 +1968,45 @@ private:
                 lv_obj_set_pos(l, x, y);
             return l;
         };
-        label("РАДАР", 568, 16, kAccentHex);
-        label("Украина", 568, 42, kTextHex);
-        radar_status_ = label("", 568, 85, kTextHex);
-        radar_stats_ = label("", 568, 178, kMutedHex);
-        label("NEPTUN", 568, 336, kAccentHex);
-        label("neptun.in.ua", 568, 362, kMutedHex);
-        label("Данные приблизительные. Следите за официальными оповещениями.", 12, 385, kMutedHex);
+        radar_name_ = label("", 12, 385, kTextHex);
+        radar_time_ = label("", 454, 385, kMutedHex);
+        radar_status_ = label("", 568, 10, kTextHex);
+        if (radar_status_) {
+            lv_obj_set_width(radar_status_, 116);
+            lv_obj_set_style_text_align(radar_status_, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_style_pad_ver(radar_status_, 7, 0);
+            lv_obj_set_style_radius(radar_status_, 9, 0);
+            lv_obj_set_style_bg_opa(radar_status_, LV_OPA_COVER, 0);
+        }
+        radar_duration_ = label("", 568, 54, kTextHex);
+        if (radar_duration_) {
+            lv_obj_set_width(radar_duration_, 116);
+            lv_obj_set_style_text_align(radar_duration_, LV_TEXT_ALIGN_CENTER, 0);
+        }
+        static const char* names[] = {"Целей", "Дроны", "Ракеты", "Самолёты", "КАБ", "Другие"};
+        for (int i = 0; i < 6; ++i) {
+            int y = 98 + 45 * i;
+            label(names[i], 568, y, i ? kMutedHex : kTextHex);
+            auto* value = radar_values_[i] = label("", 649, y, i ? kTextHex : kAccentHex);
+            if (value) {
+                lv_obj_set_width(value, 35);
+                lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_RIGHT, 0);
+            }
+        }
+    }
+
+    void RadarDurationLocked(int minutes) {
+        if (minutes == radar_minutes_)
+            return;
+        radar_minutes_ = minutes;
+        if (minutes < 0)
+            lv_label_set_text(radar_duration_, "");
+        else
+            lv_label_set_text_fmt(radar_duration_, "%d ч %02d мин", minutes / 60, minutes % 60);
     }
 
     void RefreshRadarLocked() {
-        if (!page_radar_ || !radar_status_ || !radar_stats_)
+        if (!page_radar_ || !radar_status_ || !radar_duration_ || !radar_name_ || !radar_time_)
             return;
         bool initial = !map_canvas_;
         if (initial) {
@@ -1999,6 +2029,9 @@ private:
         auto age = esp_timer_get_time() / 1000 - radar_frame_.received;
         bool alerts = data.valid && age < data.alerts_ms;
         bool targets = data.valid && age < data.targets_ms;
+        bool warning = alerts && data.level >= radar::Level::Yellow;
+        RadarDurationLocked(
+            warning && data.since ? int((data.generated - data.since + age / 1000) / 60) : -1);
         if (!initial && last_map_serial_ == radar_frame_.serial && alerts == had_alerts_ &&
             targets == had_targets_)
             return;
@@ -2007,15 +2040,45 @@ private:
         had_targets_ = targets;
         radar::Paint(map_pixels_, data, alerts, targets);
         lv_obj_invalidate(map_canvas_);
-        lv_label_set_text(radar_status_, !last_map_serial_ ? "Загрузка..."
-                                         : !data.valid     ? "Нет связи"
-                                         : !alerts         ? "Тревоги:\nнет данных"
-                                                           : "Тревоги:\nесть данные");
-        if (targets)
-            lv_label_set_text_fmt(radar_stats_, "На карте: %d\nБез точки: %d\nПропуск: %d", data.n,
-                                  data.area, data.skipped);
-        else
-            lv_label_set_text(radar_stats_, "Цели:\nнет данных");
+        bool waiting = !radar_frame_.received;
+        bool known = alerts && data.level != radar::Level::Unknown;
+        bool red = warning && data.level == radar::Level::Red;
+        const char* status = waiting          ? "Загрузка..."
+                             : !data.valid    ? "Нет связи"
+                             : !data.district ? "Нет района"
+                             : !known         ? "Нет данных"
+                             : red            ? "Красный"
+                             : warning        ? "Жёлтый"
+                                              : "Нет тревоги";
+        lv_label_set_text(radar_status_, status);
+        lv_obj_set_style_bg_color(radar_status_,
+                                  lv_color_hex(!known    ? 0x43586a
+                                               : red     ? 0xff6878
+                                               : warning ? 0xf6c76a
+                                                         : 0x60d7af),
+                                  0);
+        lv_obj_set_style_text_color(radar_status_, lv_color_hex(known ? 0x101c29 : 0xffffff), 0);
+        lv_label_set_text(radar_name_, data.district ? radar::AreaName(data.district)
+                                       : waiting ? ""
+                                                 : "Выберите район в веб-панели, вкладка «Радар»");
+        const int values[] = {data.total,  data.drones, data.missiles,
+                              data.planes, data.bombs,  data.other};
+        for (int i = 0; i < 6; ++i) {
+            if (!radar_values_[i])
+                continue;
+            if (!targets || !data.district)
+                lv_label_set_text(radar_values_[i], "-");
+            else if (values[i] > 999)
+                lv_label_set_text(radar_values_[i], "999+");
+            else
+                lv_label_set_text_fmt(radar_values_[i], "%d", values[i]);
+        }
+        time_t t = data.generated;
+        struct tm tm{};
+        char updated[64] = "Обновлено  --:--:--";
+        if (t && localtime_r(&t, &tm))
+            strftime(updated, sizeof(updated), "Обновлено  %H:%M:%S", &tm);
+        lv_label_set_text(radar_time_, updated);
     }
 
     lv_obj_t* page_music_ = nullptr;

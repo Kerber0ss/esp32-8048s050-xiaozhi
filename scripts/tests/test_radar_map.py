@@ -30,6 +30,34 @@ int main() {
     assert(a!=b && a.back()==0 && b.back()==0);
     Paint(a.data(),data,false,false);
     assert(a!=b);
+    int district=AreaIndex("raion:конотопський");
+    assert(IsDistrict(district) && !IsDistrict(Parent(district)));
+    assert(IsDistrict(AreaIndex("oblast:м. київ")));
+    assert(!IsDistrict(AreaIndex("missing")));
+    int options=0;
+    for(int i=1;Parent(i);++i) options+=IsDistrict(i);
+    assert(options==138);
+    std::string local=R"({"generatedAt":1800000000,
+        "sources":{"alerts":{"fresh":true,"age":0},"targets":{"fresh":true,"age":0}},
+        "regions":[],"districts":[{"id":"raion:конотопський","level":"red",
+        "alerts":[{"level":"red","since":"2027-01-15T05:38:00.121Z"}]}],
+        "targets":[{"districtId":"raion:конотопський","kind":"drone","count":3,"lat":49,"lon":30},
+        {"districtId":"raion:конотопський","kind":"missile","count":null,"lat":48,"lon":28},
+        {"kind":"recon","districtId":null,"areaOnly":true},
+        {"kind":"drone","districtId":"other","count":12,"lat":49,"lon":32}]})";
+    Snapshot detail;
+    assert(Parse(local,detail,1800000000,district));
+    assert(detail.total==4 && detail.drones==3 && detail.missiles==1);
+    assert(detail.level==Level::Red && (detail.generated-detail.since)/60==142);
+    assert(detail.markers[0].heading==-1);
+    // Check nose direction after raster rotation, including screen Y increasing down.
+    for(int h=0;h<360;h+=90){
+        data.markers[0].heading=h;
+        Paint(a.data(),data,true,true);
+        int p=data.markers[0].y*Width+data.markers[0].x;
+        int dir=h==0?-Width:h==90?1:h==180?Width:-1;
+        assert(a[p+dir*6]==a[p] && a[p-dir*5]!=a[p]);
+    }
     Snapshot stale;
     assert(Parse(json,stale,1800000032));
     assert(!stale.alerts_ms && !stale.targets_ms);
@@ -55,7 +83,7 @@ class RadarMapTests(unittest.TestCase):
             path = Path(folder)
             (path / 'test.cc').write_text(TEST)
             subprocess.run(['cc', '-c', cjson / 'cJSON.c', '-o', 'json.o'], cwd=path, check=True)
-            subprocess.run(['c++', '-std=c++17', '-I', ROOT / 'main', '-I', cjson,
+            subprocess.run(['c++', '-std=c++20', '-I', ROOT / 'main', '-I', cjson,
                             ROOT / 'main/radar/map.cc', 'test.cc', 'json.o', '-o', 'test'],
                            cwd=path, check=True)
             subprocess.run([path / 'test'], cwd=path, check=True)

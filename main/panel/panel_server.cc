@@ -14,6 +14,7 @@
 #include "device_clock.h"
 #include "display.h"
 #include "home_assistant/ha_client.h"
+#include "radar/service.h"
 #include "radio/radio_player.h"
 #include "radio/radio_quality.h"
 #include "radio/radio_search.h"
@@ -1039,6 +1040,38 @@ esp_err_t HandleCheckRadioUrl(httpd_req_t* req) {
     return SendJson(req, root.get());
 }
 
+esp_err_t HandleRadar(httpd_req_t* req) {
+    CJsonUniquePtr root(cJSON_CreateObject());
+    auto id = PanelStorage::GetInstance().GetRadarDistrict();
+    auto* areas = cJSON_AddArrayToObject(root.get(), "areas");
+    if (!areas || !cJSON_AddStringToObject(root.get(), "district", id.c_str()))
+        return SendError(req, "500 Internal Server Error", "Недостаточно памяти");
+    for (int i = 1; radar::Parent(i); ++i) {
+        const char* row[] = {radar::AreaKey(i), radar::AreaName(i),
+                             radar::AreaKey(radar::Parent(i))};
+        CJsonUniquePtr entry(cJSON_CreateStringArray(row, 3));
+        if (!entry || !cJSON_AddItemToArray(areas, entry.get()))
+            return SendError(req, "500 Internal Server Error", "Недостаточно памяти");
+        entry.release();
+    }
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandlePutRadar(httpd_req_t* req) {
+    std::string error;
+    CJsonUniquePtr body(ParseJsonBody(req, error));
+    auto* key = cJSON_GetObjectItemCaseSensitive(body.get(), "district");
+    if (!cJSON_IsObject(body.get()) || cJSON_GetArraySize(body.get()) != 1 || !cJSON_IsString(key))
+        return SendError(req, "400 Bad Request", "Укажите район");
+    int i = radar::AreaIndex(key->valuestring);
+    if (*key->valuestring && !radar::IsDistrict(i))
+        return SendError(req, "400 Bad Request", "Неизвестный район");
+    if (!PanelStorage::GetInstance().SaveRadarDistrict(key->valuestring, &error))
+        return SendError(req, "500 Internal Server Error", error);
+    radar::DistrictChanged(i);
+    return SendJson(req, body.get());
+}
+
 // ---- weather endpoints ----
 
 cJSON* BuildWeatherJson() {
@@ -1547,6 +1580,8 @@ const HandlerEntry kHandlers[] = {
     {"/api/v1/radio/stations", HTTP_DELETE, Guarded<HandleDeleteStation>},
     {"/api/v1/radio/import", HTTP_POST, Guarded<HandleImportRadio>},
     {"/api/v1/radio/check", HTTP_POST, Guarded<HandleCheckRadioUrl>},
+    {"/api/v1/radar", HTTP_GET, HandleRadar},
+    {"/api/v1/radar", HTTP_PUT, Guarded<HandlePutRadar>},
     {"/api/v1/weather", HTTP_GET, HandleGetWeather},
     {"/api/v1/weather", HTTP_PUT, Guarded<HandlePutWeather>},
     {"/api/v1/weather/search", HTTP_POST, Guarded<HandleSearchCity>},

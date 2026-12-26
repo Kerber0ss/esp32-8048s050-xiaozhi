@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include "board.h"
+#include "panel/panel_storage.h"
 #if __has_include("local_endpoint.h")
 #include "local_endpoint.h"
 #else
@@ -21,6 +22,7 @@ namespace {
 std::mutex guard;
 Frame cache;
 bool busy = false;
+unsigned revision = 0;
 int64_t next_request = 0;
 int64_t millisNow() { return esp_timer_get_time() / 1000; }
 
@@ -52,7 +54,8 @@ bool Fetch(Snapshot& out) {
                 break;
             if (!*n) {
                 http->Close();
-                return Parse({body.get(), length}, out, time(nullptr));
+                auto key = panel::PanelStorage::GetInstance().GetRadarDistrict();
+                return Parse({body.get(), length}, out, time(nullptr), AreaIndex(key));
             }
             length += *n;
         }
@@ -62,22 +65,38 @@ bool Fetch(Snapshot& out) {
 }
 void Worker(void*) {
     {
+        unsigned version;
+        {
+            std::lock_guard<std::mutex> lock(guard);
+            version = revision;
+        }
         std::unique_ptr<Snapshot> data(new (std::nothrow) Snapshot{});
         bool ok = data && Fetch(*data);
         std::lock_guard<std::mutex> lock(guard);
-        cache.received = millisNow();
-        if (ok)
-            cache.data = *data;
-        else
-            cache.data.valid = false;
-        ++cache.serial;
-        if (!ok || (!data->alerts_ms && !data->targets_ms))
-            next_request = cache.received + 30000;
+        if (version == revision) {
+            cache.received = millisNow();
+            if (ok)
+                cache.data = *data;
+            else
+                cache.data.valid = false;
+            ++cache.serial;
+            if (!ok || (!data->alerts_ms && !data->targets_ms))
+                next_request = cache.received + 30000;
+        }
         busy = false;
     }
     vTaskDelete(nullptr);
 }
 }  // namespace
+void DistrictChanged(int district) {
+    std::lock_guard<std::mutex> lock(guard);
+    ++revision;
+    ++cache.serial;
+    cache.data.valid = false;
+    cache.data.district = district;
+    cache.received = 0;
+    next_request = 0;
+}
 void Poll(Frame& frame) {
     std::lock_guard<std::mutex> lock(guard);
     if (frame.serial != cache.serial)

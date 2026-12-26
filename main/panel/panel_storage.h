@@ -57,6 +57,8 @@ public:
     // current value. Both values are validated before anything is written.
     bool SaveHomeAssistant(const std::optional<std::string>& url,
                            const std::optional<std::string>& token, std::string* error);
+    std::string GetRadarDistrict();
+    bool SaveRadarDistrict(const std::string& district, std::string* error);
     std::string GetHaDashboard();
     bool SaveHaDashboard(const std::string& json, std::string* error);
 

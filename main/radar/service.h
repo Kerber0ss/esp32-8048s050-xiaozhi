@@ -8,4 +8,5 @@ struct Frame {
 };
 // Called by the LVGL timer only while the radar page is open.
 void Poll(Frame& frame);
+void DistrictChanged(int district);
 }  // namespace radar
