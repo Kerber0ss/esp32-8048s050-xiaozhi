@@ -42,6 +42,7 @@
 #include <lvgl.h>
 #include <material_symbols.h>
 #include <wifi_manager.h>
+#include <wifi_picker.h>
 
 // Extra font sizes from the xiaozhi-fonts component (compiled unconditionally).
 LV_FONT_DECLARE(sun_extra_16);
@@ -1761,7 +1762,14 @@ private:
         }
     }
 
-    size_t wifi_index_ = 0;
+    WifiPicker::View wifi_view_;
+    static constexpr int kWifiRows = 5;
+    size_t wifi_page_ = 0;
+    WifiPicker::Row wifi_choice_;
+    bool wifi_confirm_ = false;
+    lv_obj_t *wifi_list_ = nullptr, *wifi_status_ = nullptr, *wifi_page_label_ = nullptr,
+             *wifi_forget_ = nullptr;
+    lv_obj_t *wifi_rows_[kWifiRows]{}, *wifi_locks_[kWifiRows]{}, *wifi_info_[kWifiRows]{};
     lv_obj_t* wifi_box_ = nullptr;
     lv_obj_t* wifi_name_ = nullptr;
     lv_obj_t* wifi_key_ = nullptr;
@@ -1830,6 +1838,8 @@ private:
     }
 
     void CloseWifiLocked() {
+        if (wifi_list_)
+            lv_obj_add_flag(wifi_list_, LV_OBJ_FLAG_HIDDEN);
         if (!wifi_box_)
             return;
         lv_textarea_set_text(wifi_key_, "");
@@ -1842,32 +1852,179 @@ private:
                                  static_cast<lv_obj_t*>(lv_event_get_current_target(e)));
     }
 
+    void DrawWifiLocked() {
+        using State = WifiPicker::State;
+        const char* msg = "Wi-Fi  2,4 ГГц";
+        switch (wifi_view_.state) {
+            case State::Scanning:
+                msg = "Поиск сетей...";
+                break;
+            case State::Joining:
+                msg = "Подключение...";
+                break;
+            case State::Connected:
+                msg = "Подключено";
+                break;
+            case State::Password:
+                msg = "Ошибка входа. Проверьте пароль";
+                break;
+            case State::Failed:
+                msg = "Не удалось. Повторите попытку";
+                break;
+            case State::Missing:
+                msg = "Сеть не найдена";
+                break;
+            case State::Forgotten:
+                msg = "Сеть удалена";
+                break;
+            case State::Busy:
+                msg = "Восстановление связи...";
+                break;
+            default:
+                break;
+        }
+        lv_label_set_text(wifi_status_, msg);
+        const size_t pages =
+            std::max<size_t>(1, (wifi_view_.rows.size() + kWifiRows - 1) / kWifiRows);
+        wifi_page_ = std::min(wifi_page_, pages - 1);
+        lv_label_set_text_fmt(wifi_page_label_, "%u / %u", unsigned(wifi_page_ + 1),
+                              unsigned(pages));
+        for (int i = 0; i < kWifiRows; i++) {
+            size_t n = wifi_page_ * kWifiRows + i;
+            auto* row = wifi_rows_[i];
+            if (n >= wifi_view_.rows.size()) {
+                lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+                continue;
+            }
+            const auto& r = wifi_view_.rows[n];
+            lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_text(lv_obj_get_child(row, 0), r.name.c_str());
+            lv_label_set_text(wifi_locks_[i], r.locked ? MATERIAL_SYMBOLS_LOCK : "");
+            std::string info = r.current ? "Подключено  " : r.saved ? "Сохранена  " : "";
+            if (r.signal)
+                info += std::to_string(r.signal) + " dBm";
+            else if (!r.current)
+                info += "Вне сети";
+            lv_label_set_text(wifi_info_[i], info.c_str());
+            lv_obj_set_style_text_color(wifi_info_[i], r.current ? AccentColor() : MutedColor(), 0);
+        }
+    }
+
+    void WifiListLocked(bool scan) {
+        CloseWifiLocked();
+        if (!wifi_list_) {
+            wifi_list_ = MakeCard(page_settings_, 0, 0, 694, kContentHeight);
+            if (!wifi_list_)
+                return;
+            lv_obj_set_style_pad_all(wifi_list_, 0, 0);
+            wifi_status_ = MakeLabel(wifi_list_, "", BodyFont(), kTextHex);
+            lv_obj_set_pos(wifi_status_, 16, 20);
+            lv_obj_set_width(wifi_status_, 438);
+            lv_label_set_long_mode(wifi_status_, LV_LABEL_LONG_DOT);
+            Control(wifi_list_, "Обновить", 460, 9, 218, OnWifiAction, 3);
+            for (int i = 0; i < kWifiRows; i++) {
+                auto* row = wifi_rows_[i] =
+                    Control(wifi_list_, "", 14, 66 + i * 56, 664, OnWifiAction, 10 + i);
+                auto* title = lv_obj_get_child(row, 0);
+                lv_obj_set_width(title, 330);
+                lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+                lv_obj_align(title, LV_ALIGN_LEFT_MID, 48, 0);
+                wifi_locks_[i] = MakeLabel(row, "", SmallIconFont(), kMutedHex);
+                lv_obj_align(wifi_locks_[i], LV_ALIGN_LEFT_MID, 12, 0);
+                wifi_info_[i] = MakeLabel(row, "", BodyFont(), kMutedHex);
+                lv_obj_align(wifi_info_[i], LV_ALIGN_RIGHT_MID, -12, 0);
+            }
+            Control(wifi_list_, "Закрыть", 14, 355, 145, OnWifiAction, 0);
+            Control(wifi_list_, "Вручную", 169, 355, 161, OnWifiAction, 4);
+            Control(wifi_list_, "<", 360, 355, 86, OnWifiAction, 5);
+            wifi_page_label_ = MakeLabel(wifi_list_, "", BodyFont(), kTextHex);
+            lv_obj_set_pos(wifi_page_label_, 483, 366);
+            Control(wifi_list_, ">", 592, 355, 86, OnWifiAction, 6);
+        }
+        lv_obj_remove_flag(wifi_list_, LV_OBJ_FLAG_HIDDEN);
+        WifiPicker::Read(wifi_view_);
+        if (scan)
+            wifi_page_ = 0;
+        DrawWifiLocked();
+        if (scan) {
+            if (WifiPicker::Request(WifiPicker::Action::Scan))
+                lv_label_set_text(wifi_status_, "Поиск сетей...");
+            else
+                lv_label_set_text(wifi_status_, "Wi-Fi занят. Повторите позже");
+        }
+    }
+
     static void OnWifiAction(lv_event_t* e) {
         auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(e));
-        if (Action(e) == 0) {
-            self->CloseWifiLocked();
+        self->WifiActionLocked(Action(e));
+    }
+
+    void WifiActionLocked(int id) {
+        if (id == 0) {
+            CloseWifiLocked();
             return;
         }
-        if (Action(e) == 2) {
-            const auto& networks = SsidManager::GetInstance().GetSsidList();
-            if (networks.empty()) {
-                lv_label_set_text(self->wifi_hint_, "Нет сохранённых сетей");
+        if (id == 7 && WifiManager::GetInstance().IsConfigMode()) {
+            CloseWifiLocked();
+            return;
+        }
+        if (id == 3 || id == 7) {
+            WifiListLocked(id == 3);
+            return;
+        }
+        if (id == 5 || id == 6) {
+            if (id == 6)
+                ++wifi_page_;
+            else if (wifi_page_)
+                --wifi_page_;
+            DrawWifiLocked();
+            return;
+        }
+        if (id >= 10 || id == 4) {
+            wifi_choice_ = {};
+            if (id >= 10) {
+                size_t n = wifi_page_ * kWifiRows + id - 10;
+                if (n >= wifi_view_.rows.size())
+                    return;
+                wifi_choice_ = wifi_view_.rows[n];
+            }
+            OpenWifiFormLocked();
+            return;
+        }
+        if (id == 2) {
+            if (!wifi_confirm_) {
+                wifi_confirm_ = true;
+                lv_label_set_text(lv_obj_get_child(wifi_forget_, 0), "Подтвердить");
+                lv_label_set_text(wifi_hint_, "Удалить сохранённую сеть с устройства?");
                 return;
             }
-            lv_textarea_set_text(self->wifi_name_,
-                                 networks[self->wifi_index_++ % networks.size()].ssid.c_str());
-            lv_textarea_set_text(self->wifi_key_, "");
-            lv_keyboard_set_textarea(self->wifi_keyboard_, self->wifi_key_);
+            if (WifiPicker::Request(WifiPicker::Action::Forget, wifi_choice_.name))
+                WifiListLocked(false);
+            else
+                lv_label_set_text(wifi_hint_, "Wi-Fi занят");
             return;
         }
-        const std::string ssid = lv_textarea_get_text(self->wifi_name_);
-        const std::string key = lv_textarea_get_text(self->wifi_key_);
+        const std::string ssid = lv_textarea_get_text(wifi_name_);
+        const std::string key = lv_textarea_get_text(wifi_key_);
         if (ssid.empty() || ssid.size() > 32 ||
             (!key.empty() && (key.size() < 8 || key.size() > 63))) {
-            lv_label_set_text(self->wifi_hint_, "SSID: 1–32 байта. Пароль: 8–63 или пустой.");
+            lv_label_set_text(wifi_hint_, "SSID: 1–32 байта. Пароль: 8–63 или пустой.");
             return;
         }
-        self->CloseWifiLocked();
+        if (key.empty() && wifi_choice_.locked && !wifi_choice_.saved) {
+            lv_label_set_text(wifi_hint_, "Введите пароль сети");
+            return;
+        }
+        if (!WifiManager::GetInstance().IsConfigMode()) {
+            if (WifiPicker::Request(WifiPicker::Action::Join, ssid, key)) {
+                WifiListLocked(false);
+                lv_label_set_text(wifi_status_, "Подключение...");
+            } else
+                lv_label_set_text(wifi_hint_, "Wi-Fi занят. Повторите позже");
+            return;
+        }
+        // Existing provisioning fallback when the station is not running.
+        CloseWifiLocked();
         Application::GetInstance().Schedule([ssid, key]() {
             auto& manager = SsidManager::GetInstance();
             const auto& saved = manager.GetSsidList();
@@ -1888,6 +2045,15 @@ private:
 
     void OpenWifiLocked() {
         DisarmReboot();
+        if (WifiManager::GetInstance().IsConfigMode()) {
+            wifi_choice_ = {};
+            OpenWifiFormLocked();
+        } else
+            WifiListLocked(true);
+    }
+
+    void OpenWifiFormLocked() {
+        CloseWifiLocked();
         if (!wifi_box_) {
             wifi_box_ = MakeCard(page_settings_, 0, 0, 694, kContentHeight);
             if (!wifi_box_)
@@ -1911,9 +2077,12 @@ private:
             wifi_hint_ = MakeLabel(wifi_box_, "", BodyFont(), kMutedHex);
             lv_obj_set_pos(wifi_hint_, 14, 73);
             lv_obj_set_width(wifi_hint_, 660);
-            Control(wifi_box_, "Отмена", 12, 112, 125, OnWifiAction, 0);
-            Control(wifi_box_, "Сохранённые", 145, 112, 190, OnWifiAction, 2);
-            Control(wifi_box_, "Сохранить и перезагрузить", 343, 112, 335, OnWifiAction, 1);
+            Control(wifi_box_, "Назад", 12, 112, 125, OnWifiAction, 7);
+            wifi_forget_ = Control(wifi_box_, "Забыть сеть", 145, 112, 190, OnWifiAction, 2);
+            Control(wifi_box_,
+                    WifiManager::GetInstance().IsConfigMode() ? "Сохранить и перезагрузить"
+                                                              : "Подключиться",
+                    343, 112, 335, OnWifiAction, 1);
             wifi_keyboard_ = lv_keyboard_create(wifi_box_);
             lv_obj_add_event_cb(
                 wifi_keyboard_,
@@ -1931,10 +2100,25 @@ private:
             lv_obj_set_size(wifi_keyboard_, 668, 233);
             lv_obj_align(wifi_keyboard_, LV_ALIGN_BOTTOM_MID, 0, -10);
         }
-        lv_textarea_set_text(wifi_name_, "");
+        wifi_confirm_ = false;
+        lv_label_set_text(lv_obj_get_child(wifi_forget_, 0), "Забыть сеть");
+        if (wifi_choice_.saved && !wifi_choice_.current)
+            lv_obj_remove_flag(wifi_forget_, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(wifi_forget_, LV_OBJ_FLAG_HIDDEN);
+        lv_textarea_set_text(wifi_name_, wifi_choice_.name.c_str());
+        if (wifi_choice_.name.empty())
+            lv_obj_add_flag(wifi_name_, LV_OBJ_FLAG_CLICKABLE);
+        else
+            lv_obj_remove_flag(wifi_name_, LV_OBJ_FLAG_CLICKABLE);
         lv_textarea_set_text(wifi_key_, "");
-        lv_label_set_text(wifi_hint_, "Для знакомой сети можно оставить пароль пустым");
-        lv_keyboard_set_textarea(wifi_keyboard_, wifi_name_);
+        lv_label_set_text(wifi_hint_,
+                          wifi_choice_.saved    ? "Оставьте поле пустым для сохранённого пароля"
+                          : wifi_choice_.locked ? "Введите пароль сети"
+                          : wifi_choice_.name.empty() ? "Введите имя сети и пароль"
+                                                      : "Открытая сеть. Пароль не требуется");
+        lv_keyboard_set_textarea(wifi_keyboard_,
+                                 wifi_choice_.name.empty() ? wifi_name_ : wifi_key_);
         lv_keyboard_set_mode(wifi_keyboard_, LV_KEYBOARD_MODE_TEXT_LOWER);
         lv_obj_remove_flag(wifi_box_, LV_OBJ_FLAG_HIDDEN);
     }
@@ -2832,6 +3016,10 @@ private:
     }
 
     void TickWidgets() {
+        WifiPicker::Tick();
+        if (wifi_list_ && !lv_obj_has_flag(wifi_list_, LV_OBJ_FLAG_HIDDEN) &&
+            WifiPicker::Read(wifi_view_))
+            DrawWifiLocked();
         UpdateScreenTimersLocked();
         RefreshChromeLocked();
         if (local_hold_until_ != 0 &&

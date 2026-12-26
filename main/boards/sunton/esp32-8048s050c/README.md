@@ -182,10 +182,13 @@ uses the original artwork. Both themes share one asset set.
 
 The settings page adjusts volume and backlight in five-point steps and
 applies light and dark palettes immediately to Sunton widgets. The web
-panel has an independent browser preference and previews the device theme. Press reboot twice within five seconds to restart. Wi-Fi opens a
-keyboard for a 2.4 GHz SSID and password. Cycle through saved networks with
-«Сохранённые». Leaving the password blank reuses an existing credential or
-selects an open network for a new SSID. Saving reboots and prefers that SSID.
+panel has an independent browser preference and previews the device theme. Press reboot twice within five seconds to restart. On a connected device,
+«Сменить сеть» scans for 2.4 GHz networks in the background. Select an SSID
+or enter a hidden one manually. Leave the password blank to reuse a saved key.
+The station tries the new network without rebooting, saves it after IP assignment
+and attempts to restore the previous connection on failure. Forgetting an
+inactive profile requires confirmation. In provisioning AP mode, manual setup
+still saves and restarts the device.
 
 Radio opens on page 1. The MP3 button switches to page 2 and Radio goes back. SD is deliberately **disabled**.
 GPIO11–13 remain dedicated to INMP441. No SPI probe, filesystem mount or
