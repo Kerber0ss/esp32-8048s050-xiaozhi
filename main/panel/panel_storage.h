@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "screen_timers.h"
 
 namespace panel {
 
@@ -35,14 +36,12 @@ struct WeatherConfig {
     int64_t updated_at = 0;
 };
 
-// Module switches and idle-screen widget switches from the device tab. Missing
+// Module switches from the device tab. Missing
 // keys mean "enabled", so a fresh NVS and an upgraded one behave the same.
 struct ModuleFlags {
     bool radio = true;
     bool weather = true;
     bool home_assistant = true;
-    bool weather_widget = true;  // forecast line at the top of the idle screen
-    bool radio_widget = true;    // paged station tiles on the right
 };
 
 // Persistent panel configuration in the device NVS. Secrets are stored in their
@@ -73,6 +72,8 @@ public:
     // Called by the weather module after an update attempt.
     bool SetWeatherStatus(const std::string& status, int64_t updated_at);
 
+    ScreenTimers GetScreenTimers();
+    bool SaveScreenTimers(const ScreenTimers& timers, std::string* error);
     ModuleFlags GetModules();
     bool SaveModules(const ModuleFlags& flags, std::string* error);
     // True once the starter station was inserted; keeps the seed one-time.
@@ -86,6 +87,7 @@ public:
 private:
     PanelStorage() = default;
     std::mutex mutex_;
+    std::optional<ScreenTimers> screen_timers_;
 };
 
 }  // namespace panel

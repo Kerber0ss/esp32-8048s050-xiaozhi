@@ -40,6 +40,16 @@ main{max-width:960px;margin:0 auto;padding:18px 20px 48px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 18px}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .row.between{justify-content:space-between}
+#timers fieldset{margin:0;padding:0;border:0;min-width:0}
+#timers .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:18px}
+#timers input:disabled,#timers select:disabled{opacity:.45;cursor:default}
+#timers .toggle{flex-direction:row;align-items:center;color:var(--text);font-size:14px;font-weight:600;margin-bottom:12px}
+#timers .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#timers .pair label{min-width:0}
+#timers .pair input{width:100%;min-height:38px}
+#timers .hint{margin:8px 0}
+#timers output{color:var(--text);font-variant-numeric:tabular-nums}
+#timers .actions{border-top:1px solid var(--border);padding-top:12px;margin-top:8px}
 label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--muted)}
 input,select{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:14px;min-width:0}
 input[type=range]{padding:0;width:100%;accent-color:var(--accent)}
@@ -132,13 +142,37 @@ button.btn:disabled{opacity:.5;cursor:default}
       <label style="flex-direction:row;align-items:center"><input id="mod-ha" type="checkbox"> Home Assistant</label>
     </div>
     <p class="hint">Выключенный модуль отвечает ошибкой на свои API и голосовые команды; станции, токены и город при этом сохраняются. Wake word включается отдельным переключателем ниже.</p>
-    <div class="row" style="margin-top:10px">
-      <label style="flex-direction:row;align-items:center"><input id="w-weather" type="checkbox"> Погода сверху</label>
-      <label style="flex-direction:row;align-items:center"><input id="w-radio" type="checkbox"> Станции справа</label>
-    </div>
-    <p class="hint">Виджеты экрана ожидания: строка погоды сверху рядом с часами и постраничные плитки станций справа (избранное первым, касание запускает, стрелки листают страницы). Применяются без перезагрузки.</p>
     <p class="hint">Изменения применяются сразу и сохраняются в NVS. Тема применяется к экрану устройства.</p>
   </div>
+  <form id="timers" class="card">
+    <h2>Таймеры экрана</h2>
+    <fieldset id="timer-fields" disabled>
+      <div class="grid">
+        <div>
+          <label class="toggle"><input id="night-enabled" type="checkbox"> Тёмная тема по расписанию</label>
+          <div class="pair">
+            <label>Начало<input id="night-start" required type="time" value="21:00"></label>
+            <label>Окончание<input id="night-end" required type="time" value="08:00"></label>
+          </div>
+          <p class="hint">В остальное время тема светлая. Ручной выбор действует до следующего переключения. Часовой пояс задаётся ниже.</p>
+        </div>
+        <div>
+          <label class="toggle"><input id="idle-enabled" type="checkbox"> Яркость при бездействии</label>
+          <div class="pair">
+            <label>Через<input id="idle-delay" required type="number" min="1" max="1440" value="5"></label>
+            <label>Единицы<select id="idle-unit"><option value="s">Секунды</option><option value="m" selected>Минуты</option></select></label>
+          </div>
+          <label style="margin-top:10px"><span>Яркость <output id="idle-val">20%</output></span><input id="idle-level" type="range" min="1" max="100" value="20"></label>
+          <p class="hint">Касание или разговор с ассистентом возвращает обычную яркость.</p>
+        </div>
+      </div>
+    </fieldset>
+    <div class="row actions">
+      <button id="timer-save" class="btn" disabled>Сохранить таймеры</button>
+      <span id="timer-status" class="hint" role="status">Загрузка…</span>
+      <button type="button" id="timer-retry" class="btn secondary" hidden>Повторить</button>
+    </div>
+  </form>
   <div class="card">
     <h2>Часы</h2>
     <div class="grid">
@@ -486,8 +520,6 @@ async function loadStatus() {
       if (document.activeElement !== $('mod-radio')) $('mod-radio').checked = !!s.modules.radio;
       if (document.activeElement !== $('mod-weather')) $('mod-weather').checked = !!s.modules.weather;
       if (document.activeElement !== $('mod-ha')) $('mod-ha').checked = !!s.modules.home_assistant;
-      if (document.activeElement !== $('w-weather')) $('w-weather').checked = !!s.modules.weather_widget;
-      if (document.activeElement !== $('w-radio')) $('w-radio').checked = !!s.modules.radio_widget;
     }
     if (s.clock) {
       if (document.activeElement !== $('tz')) $('tz').value = s.clock.timezone || 'UTC';
@@ -499,6 +531,62 @@ async function loadStatus() {
     setConn(false, 'нет связи');
   }
 }
+
+const timerUrl='/api/v1/screen-timers';
+const clockText=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+let savedTimers;
+function timerInputs() {
+  for(const id of ['night-start','night-end']) $(id).disabled=!$('night-enabled').checked;
+  for(const id of ['idle-delay','idle-unit','idle-level']) $(id).disabled=!$('idle-enabled').checked;
+  $('idle-delay').max=$('idle-unit').value==='m'?1440:65535;
+  $('idle-val').textContent=$('idle-level').value+'%';
+  $('night-end').setCustomValidity($('night-start').value===$('night-end').value?'Укажите разное время начала и окончания':'');
+}
+function displayTimers(t){
+  savedTimers=t;
+  $('night-enabled').checked=t.dark_enabled;
+  $('night-start').value=clockText(t.start);
+  $('night-end').value=clockText(t.end);
+  $('idle-enabled').checked=t.idle_enabled;
+  $('idle-delay').value=t.delay;
+  $('idle-unit').value=t.minutes?'m':'s';
+  $('idle-level').value=t.brightness;
+  timerInputs();
+  $('timer-fields').disabled=false;
+  $('timer-save').disabled=true;
+}
+async function loadTimers(){
+  $('timer-retry').hidden=true;
+  try{
+    const t=await api('GET',timerUrl);
+    if(!Number.isInteger(t.start))throw new Error('Настройки недоступны');
+    displayTimers(t);
+    $('timer-status').textContent='';
+  }catch(e){$('timer-status').textContent=e.message;$('timer-retry').hidden=false;}
+}
+$('timer-retry').onclick=loadTimers;
+$('timers').oninput=()=>{
+  timerInputs();
+  $('timer-save').disabled=false;
+  $('timer-status').textContent='Есть несохранённые изменения';
+};
+$('timers').onsubmit=async event=>{
+  event.preventDefault();
+  const patch={dark_enabled:$('night-enabled').checked,start:$('night-start').valueAsNumber/60000,
+    end:$('night-end').valueAsNumber/60000,idle_enabled:$('idle-enabled').checked,
+    delay:$('idle-delay').valueAsNumber,minutes:$('idle-unit').value==='m',brightness:Number($('idle-level').value)};
+  if(!patch.dark_enabled) Object.assign(patch,{start:savedTimers.start,end:savedTimers.end});
+  if(!patch.idle_enabled) Object.assign(patch,{delay:savedTimers.delay,minutes:savedTimers.minutes,brightness:savedTimers.brightness});
+  $('timer-fields').disabled=$('timer-save').disabled=true;
+  try{
+    displayTimers(await api('PUT',timerUrl,patch));
+    $('timer-status').textContent='Сохранено на устройстве';
+    setTimeout(loadStatus,1500);
+  }catch(e){
+    $('timer-fields').disabled=$('timer-save').disabled=false;
+    $('timer-status').textContent=e.message;
+  }
+};
 
 async function applySetting(patch) {
   try {
@@ -531,8 +619,6 @@ async function applyModule(patch) {
 $('mod-radio').addEventListener('change', () => applyModule({ radio_enabled: $('mod-radio').checked }));
 $('mod-weather').addEventListener('change', () => applyModule({ weather_enabled: $('mod-weather').checked }));
 $('mod-ha').addEventListener('change', () => applyModule({ ha_enabled: $('mod-ha').checked }));
-$('w-weather').addEventListener('change', () => applyModule({ weather_widget: $('w-weather').checked }));
-$('w-radio').addEventListener('change', () => applyModule({ radio_widget: $('w-radio').checked }));
 
 $('volume').addEventListener('input', () => { $('volume-val').textContent = $('volume').value + '%'; });
 $('brightness').addEventListener('input', () => { $('brightness-val').textContent = $('brightness').value + '%'; });
@@ -1568,6 +1654,7 @@ document.querySelectorAll('nav button').forEach((button) => {
 });
 
 loadStatus();
+loadTimers();
 loadWakeWord();
 loadHa();
 loadStations();

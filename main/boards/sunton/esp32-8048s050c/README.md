@@ -173,6 +173,13 @@ Use official alerts for safety.
 
 ## Touch settings and local music
 
+The web panel offers two independent, opt-in screen timers. The theme follows
+local time once the clock is set. Idle brightness uses elapsed time and
+restores the normal level on touch or voice activity. See [panel API](../../../../doc/panel.md).
+In light mode the avatar compositor uses the neutral silhouette to replace
+the outer black background in the existing RGB565 emotion buffer. Dark mode
+uses the original artwork. Both themes share one asset set.
+
 The settings page adjusts volume and backlight in five-point steps and
 applies light and dark palettes immediately to Sunton widgets. The web
 panel has an independent browser preference and previews the device theme. Press reboot twice within five seconds to restart. Wi-Fi opens a

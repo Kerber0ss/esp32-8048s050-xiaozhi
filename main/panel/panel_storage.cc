@@ -434,6 +434,41 @@ bool PanelStorage::SetWeatherStatus(const std::string& status, int64_t updated_a
     return ok;
 }
 
+ScreenTimers PanelStorage::GetScreenTimers() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!screen_timers_) {
+        ScreenTimers timers;
+        nvs_handle_t handle = 0;
+        if (nvs_open("display", NVS_READONLY, &handle) == ESP_OK) {
+            size_t n = sizeof(timers);
+            if (nvs_get_blob(handle, "timers_v1", &timers, &n) != ESP_OK || n != sizeof(timers) ||
+                !timers.Valid())
+                timers = {};
+            nvs_close(handle);
+        }
+        screen_timers_ = timers;
+    }
+    return *screen_timers_;
+}
+
+bool PanelStorage::SaveScreenTimers(const ScreenTimers& timers, std::string* error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!timers.Valid())
+        return false;
+    if (screen_timers_ && *screen_timers_ == timers)
+        return true;
+    nvs_handle_t handle = 0;
+    *error = "Не удалось сохранить таймеры экрана";
+    if (nvs_open("display", NVS_READWRITE, &handle) != ESP_OK)
+        return false;
+    bool ok = nvs_set_blob(handle, "timers_v1", &timers, sizeof(timers)) == ESP_OK &&
+              Commit(handle, error);
+    nvs_close(handle);
+    if (ok)
+        screen_timers_ = timers;
+    return ok;
+}
+
 ModuleFlags PanelStorage::GetModules() {
     std::lock_guard<std::mutex> lock(mutex_);
     ModuleFlags flags;
@@ -445,9 +480,9 @@ ModuleFlags PanelStorage::GetModules() {
         const char* key;
         bool* target;
     } kSwitches[] = {
-        {"radio", &flags.radio},          {"weather", &flags.weather},
-        {"ha", &flags.home_assistant},    {"w_weather", &flags.weather_widget},
-        {"w_radio", &flags.radio_widget},
+        {"radio", &flags.radio},
+        {"weather", &flags.weather},
+        {"ha", &flags.home_assistant},
     };
     uint8_t value = 1;
     for (const auto& entry : kSwitches) {
@@ -473,9 +508,9 @@ bool PanelStorage::SaveModules(const ModuleFlags& flags, std::string* error) {
         const char* key;
         bool value;
     } kSwitches[] = {
-        {"radio", flags.radio},          {"weather", flags.weather},
-        {"ha", flags.home_assistant},    {"w_weather", flags.weather_widget},
-        {"w_radio", flags.radio_widget},
+        {"radio", flags.radio},
+        {"weather", flags.weather},
+        {"ha", flags.home_assistant},
     };
     bool ok = true;
     for (const auto& entry : kSwitches) {

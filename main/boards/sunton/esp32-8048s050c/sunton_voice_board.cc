@@ -2,7 +2,9 @@
 
 #ifdef CONFIG_SUNTON_VOICE
 
+#include "avatar_background.h"
 #include "config.h"
+#include "device_clock.h"
 #include "sunton_audio_codec.h"
 #include "wifi_board.h"
 
@@ -423,6 +425,11 @@ public:
         }
         ApplyChromeLocked();
         UpdateRailLocked();
+        if (avatar_card_)
+            lv_obj_set_style_bg_color(avatar_card_, light_ui_ ? lv_color_hex(kBgHex) : PanelColor(),
+                                      0);
+        if (avatar_active_ && !emotion_async_scheduled_ && light_ui_ != portrait_light_)
+            RequestEmotionLocked(emotion_id_.c_str());
     }
 
     // The reply is spoken; the reference screen has no subtitle, so the chat
@@ -603,8 +610,9 @@ private:
     lv_image_dsc_t avatar_blink_l_dsc_ = {};
     lv_image_dsc_t avatar_blink_r_dsc_ = {};
     lv_image_dsc_t avatar_mouth_dsc_ = {};
-    // Emotion plates: one decoded RGB565 frame at a time. The buffer lives in
-    // PSRAM; it is read by LVGL while a plate is shown.
+    // Reuse the single PSRAM frame for the light neutral face and every emotion.
+    bool light_ui_ = false;
+    bool portrait_light_ = false;
     lv_image_dsc_t emotion_dsc_ = {};
     uint8_t* emotion_pixels_ = nullptr;
     std::string emotion_id_;
@@ -729,6 +737,8 @@ private:
         avatar_blink_r_ = blink_r;
         avatar_mouth_ = mouth;
         avatar_active_ = true;
+        if (light_ui_)
+            RequestEmotionLocked("");
         // The avatar is the face now; keep the emoji widgets out of the way.
         if (emoji_label_ != nullptr) {
             lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
@@ -762,6 +772,28 @@ private:
         return nullptr;
     }
 
+    bool EnsureFaceBufferLocked() {
+        if (!emotion_pixels_)
+            emotion_pixels_ = static_cast<uint8_t*>(
+                heap_caps_malloc(kAvatarBaseBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        return emotion_pixels_ != nullptr;
+    }
+
+    // Called on the LVGL task after a theme or face change, never per blink.
+    void ShowFrameLocked() {
+        if (light_ui_) {
+            static_assert(kAvatarCanvas == sunton_avatar::kSide);
+            auto bg = LightPalette(nullptr, lv_color_hex(kBgHex), LV_OPA_COVER);
+            sunton_avatar::Composite(emotion_pixels_, sunton_avatar_base_rgb565,
+                                     lv_color_to_u16(bg));
+        }
+        portrait_light_ = light_ui_;
+        FillAvatarDsc(&emotion_dsc_, emotion_pixels_, kAvatarBaseBytes, kAvatarCanvas,
+                      kAvatarCanvas, LV_COLOR_FORMAT_RGB565);
+        lv_image_set_src(avatar_base_, &emotion_dsc_);
+        lv_obj_invalidate(avatar_base_);
+    }
+
     // Decodes one plate into PSRAM and shows it in place of the neutral base.
     // Runs under the display lock; a plate is one JPEG (320x320, ~20-60 ms).
     bool ShowEmotionFaceLocked(const char* id) {
@@ -772,14 +804,9 @@ private:
         if (plate == nullptr) {
             return false;
         }
-        if (emotion_id_ == id) {
+        if (emotion_id_ == id && portrait_light_ == light_ui_)
             return true;
-        }
-        if (emotion_pixels_ == nullptr) {
-            emotion_pixels_ = static_cast<uint8_t*>(heap_caps_malloc(
-                kAvatarCanvas * kAvatarCanvas * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        }
-        if (emotion_pixels_ == nullptr) {
+        if (!EnsureFaceBufferLocked()) {
             ESP_LOGW(kTag, "Emotion buffer allocation failed; keeping the neutral face");
             return false;
         }
@@ -800,12 +827,10 @@ private:
             ESP_LOGW(kTag, "Emotion '%s' decode failed; keeping the neutral face", id);
             return false;
         }
-        FillAvatarDsc(&emotion_dsc_, emotion_pixels_, kAvatarCanvas * kAvatarCanvas * 2,
-                      kAvatarCanvas, kAvatarCanvas, LV_COLOR_FORMAT_RGB565);
         ESP_LOGI(kTag, "Emotion plate '%s' (%u bytes JPEG)", id,
                  static_cast<unsigned>(plate->size));
         emotion_id_ = id;
-        lv_image_set_src(avatar_base_, &emotion_dsc_);
+        ShowFrameLocked();
         // The blink and mouth patches were cut for the neutral art.
         for (auto* patch : {avatar_blink_l_, avatar_blink_r_, avatar_mouth_}) {
             if (patch != nullptr) {
@@ -821,11 +846,14 @@ private:
         if (!avatar_active_) {
             return;
         }
-        if (emotion_id_.empty()) {
+        if (emotion_id_.empty() && portrait_light_ == light_ui_)
             return;
-        }
         emotion_id_.clear();
-        if (avatar_base_ != nullptr) {
+        if (light_ui_ && EnsureFaceBufferLocked()) {
+            std::memcpy(emotion_pixels_, sunton_avatar_base_rgb565, kAvatarBaseBytes);
+            ShowFrameLocked();
+        } else {
+            portrait_light_ = false;
             lv_image_set_src(avatar_base_, &avatar_base_dsc_);
         }
     }
@@ -988,9 +1016,6 @@ private:
         return pill;
     }
 
-    // Recolours the base-class chrome (screen, top strip, subtitle bar) to the
-    // idle palette and enlarges the clock. The panel light/dark setting no
-    // longer changes this screen.
     // Inherited LVGL style filter also covers rows created after a theme switch.
     // Only map our UI colors. Pairing colors and image pixels stay untouched.
     static lv_color_t LightPalette(const lv_color_filter_dsc_t*, lv_color_t color, lv_opa_t) {
@@ -1021,6 +1046,7 @@ private:
         static lv_color_filter_dsc_t light_filter{};
         lv_color_filter_dsc_init(&light_filter, LightPalette);
         const bool light = GetTheme() && GetTheme()->name() == "light";
+        light_ui_ = light;
         lv_obj_set_style_color_filter_dsc(screen, light ? &light_filter : nullptr, 0);
         lv_obj_set_style_color_filter_opa(screen, light ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         lv_obj_invalidate(screen);
@@ -1105,6 +1131,7 @@ private:
                 lv_obj_set_parent(emoji_box_, avatar_card_);
             }
             lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_style_bg_opa(emoji_box_, LV_OPA_TRANSP, 0);
             lv_obj_set_size(emoji_box_, kAvatarArt, kAvatarArt);
             lv_obj_center(emoji_box_);
             if (emoji_label_ != nullptr) {
@@ -1197,7 +1224,7 @@ private:
 
     alignas(4) uint16_t radar_icon_[31 * 31]{};
     void UpdateRailLocked() {
-        const bool radio_enabled = modules_.radio_widget && modules_.radio;
+        const bool radio_enabled = modules_.radio;
         for (int i = 0; i < 5; ++i) {
             if (rail_buttons_[i] == nullptr) {
                 continue;
@@ -1237,7 +1264,7 @@ private:
     }
 
     void ShowPageLocked(int index) {
-        const bool radio_enabled = modules_.radio_widget && modules_.radio;
+        const bool radio_enabled = modules_.radio;
         const bool ha_enabled = modules_.home_assistant;
         if (((index == 1 || index == 5) && !radio_enabled) || (index == 2 && !ha_enabled)) {
             index = 0;
@@ -1314,7 +1341,8 @@ private:
             lv_obj_set_size(avatar_card_, kAvatarCardWidth, kContentHeight);
             lv_obj_set_style_radius(avatar_card_, 16, 0);
             lv_obj_set_style_clip_corner(avatar_card_, true, 0);
-            lv_obj_set_style_bg_color(avatar_card_, lv_color_hex(kPanelHex), 0);
+            lv_obj_set_style_bg_color(avatar_card_, light_ui_ ? lv_color_hex(kBgHex) : PanelColor(),
+                                      0);
             lv_obj_set_style_bg_opa(avatar_card_, LV_OPA_COVER, 0);
             lv_obj_set_style_border_width(avatar_card_, 2, 0);
             lv_obj_set_style_border_color(avatar_card_, lv_color_hex(kAccentDeepHex), 0);
@@ -1782,8 +1810,8 @@ private:
             } else if (id == 2 || id == -2) {
                 if (auto* light = board.GetBacklight())
                     light->SetBrightness(
-                        std::clamp(static_cast<int>(light->brightness()) + (id > 0 ? 5 : -5), 1,
-                                   100),
+                        std::clamp(static_cast<int>(light->normal_brightness()) + (id > 0 ? 5 : -5),
+                                   1, 100),
                         true);
             } else if (id == 4) {
                 Application::GetInstance().Reboot();
@@ -2686,7 +2714,7 @@ private:
         auto* codec = Board::GetInstance().GetAudioCodec();
         auto* backlight = Board::GetInstance().GetBacklight();
         const int volume = codec != nullptr ? codec->output_volume() : 0;
-        const int brightness = backlight != nullptr ? backlight->brightness() : 0;
+        const int brightness = backlight != nullptr ? backlight->normal_brightness() : 0;
         auto& wifi = WifiManager::GetInstance();
         const bool connected = wifi.IsConnected();
         const std::string ssid = connected ? wifi.GetSsid() : "не подключено";
@@ -2744,7 +2772,67 @@ private:
         }
     }
 
+    panel::ScreenTimers timers_{};
+    bool dimmed_ = false;
+    unsigned brightness_revision_ = 0;
+    int scheduled_theme_ = -1;
+
+    // Called on the LVGL task. Only physical input, voice activity and
+    // manual brightness changes wake the backlight, not widget redraws.
+    void CheckBrightnessLocked(bool reset = false) {
+        if (!timers_.idle_enabled && !dimmed_)
+            return;
+        auto* light = Board::GetInstance().GetBacklight();
+        if (!light)
+            return;
+        auto* display = lv_display_get_default();
+        if (!display)
+            return;
+        const unsigned revision = light->manual_revision();
+        if (reset || revision != brightness_revision_ ||
+            Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+            lv_display_trigger_activity(display);
+            brightness_revision_ = revision;
+        }
+        const bool idle = timers_.ShouldDim(lv_display_get_inactive_time(display));
+        if (idle != dimmed_) {
+            light->SetIdleLevel(idle, timers_.brightness, revision);
+            dimmed_ = idle;
+        }
+    }
+
+    void UpdateScreenTimersLocked() {
+        auto next = panel::PanelStorage::GetInstance().GetScreenTimers();
+        const bool reset = timers_.idle_enabled != next.idle_enabled ||
+                           timers_.delay != next.delay || timers_.minutes != next.minutes ||
+                           timers_.brightness != next.brightness;
+        if (timers_.start != next.start || timers_.end != next.end || !next.dark_enabled)
+            scheduled_theme_ = -1;
+        timers_ = next;
+        CheckBrightnessLocked(reset);
+        if (!timers_.dark_enabled || !device_clock::IsTimeSet())
+            return;
+        time_t now = time(nullptr);
+        struct tm local{};
+        if (!localtime_r(&now, &local))
+            return;
+        const bool dark = timers_.DarkAt(local.tm_hour * 60 + local.tm_min);
+        // A manual choice holds until the next edge of the local schedule.
+        if (scheduled_theme_ == int(dark))
+            return;
+        scheduled_theme_ = dark;
+        if (light_ui_ != dark)
+            return;
+        Application::GetInstance().Schedule([dark]() {
+            auto* display = Board::GetInstance().GetDisplay();
+            auto* theme = LvglThemeManager::GetInstance().GetTheme(dark ? "dark" : "light");
+            if (display && theme && display->GetTheme() != theme)
+                display->SetTheme(theme);
+        });
+    }
+
     void TickWidgets() {
+        UpdateScreenTimersLocked();
         RefreshChromeLocked();
         if (local_hold_until_ != 0 &&
             static_cast<int32_t>(lv_tick_get() - local_hold_until_) >= 0) {
@@ -2763,8 +2851,6 @@ private:
         }
         const panel::ModuleFlags flags = panel::PanelStorage::GetInstance().GetModules();
         const bool changed = flags.radio != modules_.radio || flags.weather != modules_.weather ||
-                             flags.weather_widget != modules_.weather_widget ||
-                             flags.radio_widget != modules_.radio_widget ||
                              flags.home_assistant != modules_.home_assistant;
         if (changed) {
             modules_ = flags;
@@ -2803,6 +2889,8 @@ private:
     }
 
     void TickAvatar() {
+        if (dimmed_)
+            CheckBrightnessLocked();
         if (!emotion_id_.empty()) {
             // A still plate owns the face; blinking and the mouth are neutral
             // animation only.

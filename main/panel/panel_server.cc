@@ -382,7 +382,7 @@ cJSON* BuildSettingsJson(const std::optional<int>& volume_override = std::nullop
     if (brightness_override) {
         brightness = *brightness_override;
     } else if (auto backlight = board.GetBacklight()) {
-        brightness = backlight->brightness();
+        brightness = backlight->normal_brightness();
     }
     cJSON_AddNumberToObject(screen, "brightness", brightness);
     std::string theme = "light";
@@ -401,8 +401,6 @@ cJSON* BuildSettingsJson(const std::optional<int>& volume_override = std::nullop
     cJSON_AddBoolToObject(module_json, "radio", modules.radio);
     cJSON_AddBoolToObject(module_json, "weather", modules.weather);
     cJSON_AddBoolToObject(module_json, "home_assistant", modules.home_assistant);
-    cJSON_AddBoolToObject(module_json, "weather_widget", modules.weather_widget);
-    cJSON_AddBoolToObject(module_json, "radio_widget", modules.radio_widget);
     return root_obj;
 }
 
@@ -465,17 +463,12 @@ esp_err_t HandlePutSettings(httpd_req_t* req) {
     std::optional<bool> radio_enabled;
     std::optional<bool> weather_enabled;
     std::optional<bool> ha_enabled;
-    std::optional<bool> weather_widget;
-    std::optional<bool> radio_widget;
     if (!ParseOptionalBool(body.get(), "radio_enabled", radio_enabled, error) ||
         !ParseOptionalBool(body.get(), "weather_enabled", weather_enabled, error) ||
-        !ParseOptionalBool(body.get(), "ha_enabled", ha_enabled, error) ||
-        !ParseOptionalBool(body.get(), "weather_widget", weather_widget, error) ||
-        !ParseOptionalBool(body.get(), "radio_widget", radio_widget, error)) {
+        !ParseOptionalBool(body.get(), "ha_enabled", ha_enabled, error)) {
         return SendError(req, "400 Bad Request", error);
     }
-    const bool modules_changed =
-        radio_enabled || weather_enabled || ha_enabled || weather_widget || radio_widget;
+    const bool modules_changed = radio_enabled || weather_enabled || ha_enabled;
     if (!volume && !brightness && !theme && !timezone && !modules_changed) {
         return SendError(req, "400 Bad Request", "нет настроек для изменения");
     }
@@ -484,8 +477,6 @@ esp_err_t HandlePutSettings(httpd_req_t* req) {
         flags.radio = radio_enabled.value_or(flags.radio);
         flags.weather = weather_enabled.value_or(flags.weather);
         flags.home_assistant = ha_enabled.value_or(flags.home_assistant);
-        flags.weather_widget = weather_widget.value_or(flags.weather_widget);
-        flags.radio_widget = radio_widget.value_or(flags.radio_widget);
         if (!PanelStorage::GetInstance().SaveModules(flags, &error)) {
             return SendError(req, "500 Internal Server Error", error);
         }
@@ -595,7 +586,8 @@ esp_err_t HandleStatus(httpd_req_t* req) {
     cJSON* screen = cJSON_CreateObject();
     cJSON_AddItemToObject(root.get(), "screen", screen);
     if (auto backlight = board.GetBacklight()) {
-        cJSON_AddNumberToObject(screen, "brightness", backlight->brightness());
+        cJSON_AddNumberToObject(screen, "brightness", backlight->normal_brightness());
+        cJSON_AddNumberToObject(screen, "actual_brightness", backlight->brightness());
     }
     auto display = board.GetDisplay();
     std::string theme;
@@ -612,8 +604,6 @@ esp_err_t HandleStatus(httpd_req_t* req) {
     cJSON_AddBoolToObject(module_json, "radio", modules.radio);
     cJSON_AddBoolToObject(module_json, "weather", modules.weather);
     cJSON_AddBoolToObject(module_json, "home_assistant", modules.home_assistant);
-    cJSON_AddBoolToObject(module_json, "weather_widget", modules.weather_widget);
-    cJSON_AddBoolToObject(module_json, "radio_widget", modules.radio_widget);
 
     nvs_stats_t stats = {};
     bool have_stats = nvs_get_stats(nullptr, &stats) == ESP_OK;
@@ -1038,6 +1028,46 @@ esp_err_t HandleCheckRadioUrl(httpd_req_t* req) {
         cJSON_AddStringToObject(root.get(), "codec", station.aac ? "AAC" : "MP3");
     }
     return SendJson(req, root.get());
+}
+
+esp_err_t HandleGetScreenTimers(httpd_req_t* req) {
+    const auto t = PanelStorage::GetInstance().GetScreenTimers();
+    CJsonUniquePtr root(cJSON_CreateObject());
+    if (!root)
+        return SendError(req, "500 Internal Server Error", "Недостаточно памяти");
+    cJSON_AddBoolToObject(root.get(), "dark_enabled", t.dark_enabled);
+    cJSON_AddNumberToObject(root.get(), "start", t.start);
+    cJSON_AddNumberToObject(root.get(), "end", t.end);
+    cJSON_AddBoolToObject(root.get(), "idle_enabled", t.idle_enabled);
+    cJSON_AddNumberToObject(root.get(), "delay", t.delay);
+    cJSON_AddBoolToObject(root.get(), "minutes", t.minutes);
+    cJSON_AddNumberToObject(root.get(), "brightness", t.brightness);
+    return SendJson(req, root.get());
+}
+
+esp_err_t HandlePutScreenTimers(httpd_req_t* req) {
+    std::string error;
+    CJsonUniquePtr body(ParseJsonBody(req, error));
+    auto* obj = body.get();
+    std::optional<bool> dark, idle, minutes;
+    std::optional<int> start, end, delay, brightness;
+    if (!cJSON_IsObject(obj) || cJSON_GetArraySize(obj) != 7 ||
+        !ParseOptionalBool(obj, "dark_enabled", dark, error) || !dark ||
+        !ParseOptionalBool(obj, "idle_enabled", idle, error) || !idle ||
+        !ParseOptionalBool(obj, "minutes", minutes, error) || !minutes ||
+        !ParseIntInRange(obj, "start", 0, 1439, start, error) || !start ||
+        !ParseIntInRange(obj, "end", 0, 1439, end, error) || !end ||
+        !ParseIntInRange(obj, "delay", 1, *minutes ? 1440 : 65535, delay, error) || !delay ||
+        !ParseIntInRange(obj, "brightness", 1, 100, brightness, error) || !brightness)
+        return SendError(req, "400 Bad Request",
+                         error.empty() ? "Проверьте параметры таймеров" : error);
+    if (*start == *end)
+        return SendError(req, "400 Bad Request", "Время начала и окончания должно различаться");
+    ScreenTimers t{*dark,    uint16_t(*start),     uint16_t(*end), *idle, uint16_t(*delay),
+                   *minutes, uint16_t(*brightness)};
+    if (!PanelStorage::GetInstance().SaveScreenTimers(t, &error))
+        return SendError(req, "500 Internal Server Error", error);
+    return HandleGetScreenTimers(req);
 }
 
 esp_err_t HandleRadar(httpd_req_t* req) {
@@ -1580,6 +1610,8 @@ const HandlerEntry kHandlers[] = {
     {"/api/v1/radio/stations", HTTP_DELETE, Guarded<HandleDeleteStation>},
     {"/api/v1/radio/import", HTTP_POST, Guarded<HandleImportRadio>},
     {"/api/v1/radio/check", HTTP_POST, Guarded<HandleCheckRadioUrl>},
+    {"/api/v1/screen-timers", HTTP_GET, HandleGetScreenTimers},
+    {"/api/v1/screen-timers", HTTP_PUT, Guarded<HandlePutScreenTimers>},
     {"/api/v1/radar", HTTP_GET, HandleRadar},
     {"/api/v1/radar", HTTP_PUT, Guarded<HandlePutRadar>},
     {"/api/v1/weather", HTTP_GET, HandleGetWeather},

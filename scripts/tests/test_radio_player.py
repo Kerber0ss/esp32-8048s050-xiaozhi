@@ -258,12 +258,13 @@ class RadioWiringTests(unittest.TestCase):
         for box in ("mod-radio", "mod-weather", "mod-ha"):
             self.assertIn('id="' + box + '"', ui)
 
-    def test_idle_screen_widgets_obey_the_panel_switches(self):
+    def test_retired_widgets_do_not_hide_radio(self):
         ui = PANEL_UI.read_text()
         for box in ("w-weather", "w-radio"):
-            self.assertIn('id="' + box + '"', ui)
+            self.assertNotIn(box, ui)
         board = (ROOT / "main/boards/sunton/esp32-8048s050c/sunton_voice_board.cc").read_text()
-        self.assertIn("modules_.radio_widget", board)
+        self.assertNotIn("radio_widget", board)
+        self.assertIn("radio_enabled = modules_.radio;", board)
         self.assertIn("EnsureStationListLocked", board)
         self.assertIn("OnRadioPageClicked", board)
         self.assertIn("ShowPageLocked", board)
@@ -279,9 +280,10 @@ class RadioWiringTests(unittest.TestCase):
         self.assertIn("/api/services/", client)
         self.assertIn('"home_assistant/ha_client.cc"', (ROOT / "main/CMakeLists.txt").read_text())
 
-    def test_clock_shows_the_date_next_to_the_time(self):
+    def test_clock_shows_only_hours_and_minutes(self):
         display = (ROOT / "main/display/lvgl_display/lvgl_display.cc").read_text()
-        self.assertIn('"%H:%M  %d.%m.%Y"', display)
+        self.assertIn('"%H:%M"', display)
+        self.assertNotIn("%d.%m.%Y", display)
 
     def test_starter_station_is_inserted_once(self):
         application = APPLICATION.read_text()
