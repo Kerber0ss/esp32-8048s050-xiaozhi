@@ -143,8 +143,13 @@ static bool ValidateCards(const cJSON* cards, std::string& error, bool legacy) {
     cJSON_ArrayForEach (card, cards) {
         auto id = cJSON_GetObjectItemCaseSensitive(card, "id");
         auto name = cJSON_GetObjectItemCaseSensitive(card, "name");
+        auto icon = cJSON_GetObjectItemCaseSensitive(card, "icon");
+        if (icon && (!cJSON_IsNumber(icon) || icon->valuedouble != icon->valueint ||
+                     icon->valueint < 1 || icon->valueint > kIconCount))
+            return false;
         if (!cJSON_IsObject(card) ||
-            cJSON_GetArraySize(card) != (cJSON_GetObjectItemCaseSensitive(card, "box") ? 3 : 2) ||
+            cJSON_GetArraySize(card) !=
+                (cJSON_GetObjectItemCaseSensitive(card, "box") ? 3 : 2) + (icon ? 1 : 0) ||
             !cJSON_IsString(id) || !cJSON_IsString(name) || !ValidId(id->valuestring) ||
             std::find(ids.begin(), ids.end(), id->valuestring) != ids.end())
             return false;
@@ -299,6 +304,8 @@ bool Update(Panel& panelInfo, const std::string& toggle, std::vector<Entity>& re
         result.push_back(
             {id, name, state, IsToggleable(id) && state != "unavailable" && state != "unknown"});
         auto& item = result.back();
+        if (auto icon = cJSON_GetObjectItemCaseSensitive(card, "icon"))
+            item.icon = icon->valueint;
         item.button = IsButton(id);
         if (item.button)
             item.can_toggle = state != "unavailable";

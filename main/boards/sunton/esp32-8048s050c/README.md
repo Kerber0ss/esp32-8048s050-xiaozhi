@@ -161,8 +161,8 @@ does not expose the pairing code; it is shown on the device display only
 ## Touch settings and local music
 
 The settings page adjusts volume and backlight in five-point steps and
-offers light and dark themes. Sunton's custom idle cards retain their fixed
-palette. Press reboot twice within five seconds to restart. Wi-Fi opens a
+applies light and dark palettes immediately to Sunton widgets. The web
+panel has an independent browser preference and previews the device theme. Press reboot twice within five seconds to restart. Wi-Fi opens a
 keyboard for a 2.4 GHz SSID and password. Cycle through saved networks with
 «Сохранённые». Leaving the password blank reuses an existing credential or
 selects an open network for a new SSID. Saving reboots and prefers that SSID.

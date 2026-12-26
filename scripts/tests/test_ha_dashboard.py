@@ -108,13 +108,16 @@ int main() {
     ha::RefreshAsync("sensor.a");
     run(job);
     assert(paths.size()==count);
+    assert(!valid(R"([{"id":"sensor.a","name":"","icon":13}])"));
+    assert(!valid(R"([{"id":"sensor.a","name":"","icon":1.2}])"));
+    assert(!valid(R"([{"id":"sensor.a","name":"","icon":"2"}])"));
     assert(!valid(R"({"pages":[]})"));
     assert(!valid(R"({"pages":[{"title":"","cards":[]}]})"));
     assert(!valid(R"({"pages":[{"title":"a","cards":[{"id":"sensor.a","name":"","box":[3,0,2,1]}]}]})"));
     assert(!valid(R"({"pages":[{"title":"a","cards":[{"id":"sensor.a","name":"","box":[0,4,1,2]}]}]})"));
     assert(!valid(R"({"pages":[{"title":"a","cards":[{"id":"sensor.a","name":"","box":[0,0,2,2]},
         {"id":"sensor.b","name":"","box":[1,1,1,1]}]}]})"));
-    dashboard = R"({"pages":[{"title":"Дом","cards":[{"id":"button.lamp","name":"Свет","box":[2,1,2,2]}]},
+    dashboard = R"({"pages":[{"title":"Дом","cards":[{"id":"button.lamp","name":"Свет","icon":2,"box":[2,1,2,2]}]},
         {"title":"Этаж","cards":[{"id":"input_button.test","name":"","box":[0,0,1,1]}]}]})";
     assert(valid(dashboard));
     ha::Invalidate();
@@ -125,6 +128,7 @@ int main() {
     cards=ha::GetCachedEntities(error,&page);
     assert(error.empty() && page.title=="Дом" && page.count==2);
     assert(cards.size()==1 && cards[0].button && cards[0].can_toggle);
+    assert(cards[0].icon==2);
     assert(cards[0].box.x==2 && cards[0].box.h==2);
     assert(paths[paths.size()-2]=="http://ha.local:8123/api/services/button/press");
     assert(payload.find("input_button.test")==std::string::npos);

@@ -12,6 +12,7 @@ struct Panel {
     int index = 0, count = 1;
     std::string title = "Дом";
 };
+constexpr int kIconCount = 12;
 struct Entity {
     std::string entity_id;
     std::string name;
@@ -19,6 +20,7 @@ struct Entity {
     bool can_toggle = false;
     Box box{};
     bool button = false;
+    int icon = 0;
 };
 
 bool ValidateDashboard(const cJSON* cards, std::string& error);

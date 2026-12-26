@@ -8,9 +8,24 @@ const char kPanelHtml[] = R"PANELHTML(<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Панель устройства</title>
+<script>
+const systemLight = matchMedia('(prefers-color-scheme: light)');
+let webTheme = 'auto';
+try {
+  const saved = localStorage.getItem('web-theme');
+  if (['light','dark'].includes(saved)) webTheme = saved;
+} catch {}
+function paintWeb() {
+  document.documentElement.dataset.webTheme = webTheme === 'auto' ? (systemLight.matches ? 'light' : 'dark') : webTheme;
+}
+paintWeb();
+systemLight.addEventListener('change', paintWeb);
+</script>
 <style>
-:root{color-scheme:dark light;--bg:#111418;--card:#1b2027;--text:#e8edf2;--muted:#93a0ae;--accent:#4fa3ff;--border:#2a323c;--danger:#e25d5d;--ok:#52c41a}
-@media (prefers-color-scheme:light){:root{--bg:#f2f4f7;--card:#fff;--text:#1b2027;--muted:#5c6b7a;--border:#d8dee6}}
+:root{color-scheme:dark;--bg:#111418;--card:#1b2027;--text:#e8edf2;--muted:#93a0ae;--accent:#4fa3ff;--border:#2a323c;--danger:#e25d5d;--ok:#52c41a}
+:root[data-web-theme=light]{color-scheme:light;--accent:#1569bd;--ok:#26772c;--danger:#b13131;--bg:#f2f4f7;--card:#fff;--text:#1b2027;--muted:#5c6b7a;--border:#d8dee6}
+header label.web-theme{flex-direction:row;gap:8px;align-items:center}
+#tab-radio select:disabled{appearance:none;-webkit-appearance:none;opacity:1;color:var(--muted);-webkit-text-fill-color:var(--muted);background:transparent;border-color:transparent;cursor:default}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.45}
 header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px;border-bottom:1px solid var(--border);flex-wrap:wrap}
@@ -51,24 +66,32 @@ button.btn:disabled{opacity:.5;cursor:default}
 @media (max-width:520px){header{padding:12px 14px}nav{padding:8px 14px}main{padding:14px}}
 .ha-editor{display:grid;grid-template-columns:minmax(0,1fr) 212px;gap:16px;align-items:start;margin:14px 0}
 @media(max-width:780px){.ha-editor{grid-template-columns:minmax(0,1fr)}}
-#ha-display{container-type:inline-size;background:#111a23;color:#ecf5f4;border-radius:15px;aspect-ratio:694/418;position:relative;user-select:none;overflow:hidden}
+#ha-display[data-theme=light]{--ha-ink:#006a51;--ha-tile:#eef4f7;background:#fff;color:#162c38}
+#ha-display[data-theme=light] .stats{color:#506975}
+#ha-display[data-theme=light] .cell{border-color:#c3d4dc}
+#ha-display{--ha-ink:#5be7ae;--ha-tile:#1a2733;container-type:inline-size;background:#111a23;color:#ecf5f4;border-radius:15px;aspect-ratio:694/418;position:relative;user-select:none;overflow:hidden}
 #ha-display .heading{position:absolute;left:2.59%;top:2%;width:60%;font:600 4.32cqw/1.4 system-ui}
 #ha-display .stats{position:absolute;left:2.59%;top:12%;color:#8fa6b2;font-size:2.3cqw}
 #ha-pager{position:absolute;right:2.59%;top:2.6%;display:flex;align-items:center;gap:1.7cqw;font-size:2.3cqw}
-#ha-pager button{font:inherit;font-size:3.5cqw;width:6.9cqw;height:6.3cqw;border-radius:2cqw;padding:0;background:#1a2733;color:#ecf5f4;border:0;cursor:pointer}
-#ha-pager button:last-child{color:#5be7ae}
+#ha-pager button{font:inherit;font-size:3.5cqw;width:6.9cqw;height:6.3cqw;border-radius:2cqw;padding:0;background:var(--ha-tile);color:inherit;border:0;cursor:pointer}
+#ha-pager button:last-child{color:var(--ha-ink)}
 #ha-grid{position:absolute;top:19.14%;left:2.59%;width:94.81%;height:77.03%}
 #ha-grid>*{position:absolute;border-radius:1.73cqw}
 #ha-grid .cell{border:1px dashed #314556}
-.ha-tile{background:#1a2733;padding:0 1.73cqw;cursor:grab;touch-action:none;display:flex;align-items:center;justify-content:space-between;font:400 2.3cqw/1.4 system-ui;color:#ecf5f4;border:none;text-align:left}
+.ha-tile{background:var(--ha-tile);padding:0 1.73cqw;cursor:grab;touch-action:none;display:flex;align-items:center;justify-content:space-between;font:400 2.3cqw/1.4 system-ui;color:inherit;border:none;text-align:left}
+.ha-tile.with-icon{padding-left:5.76cqw}
+.ha-tile svg{position:absolute;left:1.73cqw;top:50%;transform:translateY(-50%);width:2.88cqw;height:2.88cqw;color:var(--ha-ink);pointer-events:none}
+.ha-icons{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+#ha-edit .ha-icons button.btn{padding:7px 0;display:grid;place-items:center}
+#ha-edit .ha-icons button[aria-pressed=true]{color:var(--accent);border-color:currentColor;background:var(--bg)}
 .ha-tile span,.heading{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ha-tile span:first-child{width:64%}.ha-tile span:nth-child(2){width:33%;text-align:right}
 .ha-tile.stack{flex-direction:column;justify-content:center;align-items:start}
 .ha-tile.stack span{width:100%;text-align:left}
 .ha-tile.big span:nth-child(2){font-size:4.32cqw}
-.ha-tile.chosen{outline:2px solid #5be7ae;outline-offset:-2px}
+.ha-tile.chosen{outline:2px solid var(--ha-ink);outline-offset:-2px}
 .ha-tile.invalid{outline:2px solid #ff7070}
-.ha-tile i{position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 57%,#5be7ae 58% 65%,transparent 66% 73%,#5be7ae 74% 80%,transparent 81%)}
+.ha-tile i{position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 57%,var(--ha-ink) 58% 65%,transparent 66% 73%,var(--ha-ink) 74% 80%,transparent 81%)}
 #ha-edit{min-width:0;display:grid;gap:10px}
 #ha-edit .row{gap:6px}#ha-edit .row label{flex:1;min-width:0}
 #ha-edit button.btn{padding:8px 11px}
@@ -80,6 +103,9 @@ button.btn:disabled{opacity:.5;cursor:default}
 <body>
 <header>
   <h1 id="device-title">Панель устройства</h1>
+  <label class="web-theme">Тема сайта
+    <select id="web-theme"><option value="auto">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
+  </label>
   <span id="conn" class="pill">подключение…</span>
 </header>
 <nav>
@@ -95,7 +121,7 @@ button.btn:disabled{opacity:.5;cursor:default}
     <div class="grid">
       <label>Громкость <span id="volume-val">–</span><input id="volume" type="range" min="0" max="100" step="1"></label>
       <label>Яркость <span id="brightness-val">–</span><input id="brightness" type="range" min="1" max="100" step="1"></label>
-      <label>Тема
+      <label>Тема устройства
         <select id="theme"><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
       </label>
     </div>
@@ -308,6 +334,12 @@ button.btn:disabled{opacity:.5;cursor:default}
 <div id="toast"></div>
 <script>
 const $ = (id) => document.getElementById(id);
+$('web-theme').value = webTheme;
+$('web-theme').onchange = e => {
+  webTheme = e.target.value;
+  paintWeb();
+  try { localStorage.setItem('web-theme', webTheme); } catch {}
+};
 let activeTab = 'device';
 let toastTimer = null;
 
@@ -381,6 +413,7 @@ async function loadStatus() {
       $('brightness').value = s.screen.brightness;
       $('brightness-val').textContent = s.screen.brightness + '%';
     }
+    $('ha-display').dataset.theme = s.screen.theme;
     if (document.activeElement !== $('theme')) {
       $('theme').value = s.screen.theme || 'light';
     }
@@ -410,6 +443,7 @@ async function applySetting(patch) {
     $('brightness').value = s.screen.brightness;
     $('brightness-val').textContent = s.screen.brightness + '%';
     $('theme').value = s.screen.theme;
+    $('ha-display').dataset.theme = s.screen.theme;
     if (s.clock) $('tz').value = s.clock.timezone || 'UTC';
     showToast('Сохранено');
   } catch (e) {
@@ -718,13 +752,41 @@ function dragHa(e,card,index,node) {
   node.onpointerup=()=>{selected=index;changeBox(card,next);};
   node.onpointercancel=drawHaCards;
 }
+// IDs are stored on the board. Keep aligned with Sunton's Material Symbols.
+const haIcons = [
+  ['Без значка','M5 5L19 19M5 19L19 5'],
+  ['Температура','M9 14V5a3 3 0 016 0v9a5 5 0 11-6 0M12 9v9M17 6h3M17 10h2'],
+  ['Батарея','M3 6h16v12H3zM22 10v4M12 8l-3 4h4l-3 4'],
+  ['Яркость','M12 7a5 5 0 100 10 5 5 0 000-10M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1'],
+  ['Питание','M12 2v10M6 6a9 9 0 1012 0'],
+  ['Дом','M2 11L12 2l10 9M5 9v12h5v-7h4v7h5V9'],
+  ['Замок','M5 10h14v11H5zM8 10V7a4 4 0 018 0v3M12 14v3'],
+  ['Wi-Fi','M2 8q10-9 20 0M5 12q7-7 14 0M8 16q4-4 8 0M12 20v-1'],
+  ['Музыка','M14 17V3h6v4h-6M14 17a4 4 0 11-8 0 4 4 0 018 0'],
+  ['Сердце','M12 21L4 13C-2 6 7 0 12 7C17 0 26 6 20 13Z'],
+  ['Часы','M12 2a10 10 0 100 20 10 10 0 000-20M12 6v6l4 3'],
+  ['Уведомления','M4 17h16l-2-4V9a6 6 0 00-12 0v4zM10 20q2 3 4 0'],
+  ['Звезда','M12 2l3 7 7 1-5 5 1 7-6-4-6 4 1-7-5-5 7-1z']
+];
+function drawIcon(parent,id) {
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  const path=document.createElementNS(svg.namespaceURI,'path');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('width','20');svg.setAttribute('height','20');
+  svg.setAttribute('aria-hidden','true');
+  path.setAttribute('d',haIcons[id][1]);
+  path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');
+  path.setAttribute('stroke-width','2');path.setAttribute('stroke-linejoin','round');
+  path.setAttribute('stroke-linecap','round');
+  svg.append(path);parent.append(svg);
+}
 function tileText(tile,card) {
   const data=haCatalog.get(card.id) || haSnapshot.get(card.id);
   const state=data?.[2] ?? '—';
   tile.children[0].textContent=card.name || data?.[1] || card.id;
   const press=isButton(card.id) && state!=='unavailable';
   tile.children[1].textContent=press?'Нажать':state;
-  tile.children[1].style.color=press || ['on','home','playing'].includes(state)?'#5be7ae':'';
+  tile.children[1].style.color=press || ['on','home','playing'].includes(state)?'var(--ha-ink)':'';
 }
 function refreshValues() {
   document.querySelectorAll('#ha-grid .ha-tile').forEach((node,i)=>tileText(node,haCards[i]));
@@ -780,6 +842,7 @@ function drawHaCards() {
     placeTile(tile,c.box);
     haNode(tile,'span','');haNode(tile,'span','');
     tileText(tile,c);
+    if(c.icon && haIcons[c.icon]) {tile.classList.add('with-icon');drawIcon(tile,c.icon);}
     if(i===selected) haNode(tile,'i','');
     tile.onpointerdown=e=>dragHa(e,c,i,tile);
     tile.onclick=e=>{if(!e.detail){selected=i;drawHaCards();}};
@@ -798,6 +861,17 @@ function drawHaCards() {
     input.placeholder=haCatalog.get(card.id)?.[1] || 'Имя из HA';
     const info=haNode(edit,'span','hint',card.id);
     info.style.overflowWrap='anywhere';
+    haNode(edit,'span','hint','Значок · '+haIcons[card.icon||0][0]);
+    const icons=haNode(edit,'div','ha-icons');
+    haIcons.forEach(([title],id)=>{
+      const pick=haButton(icons,'',false,()=>{
+        if(id) card.icon=id;else delete card.icon;
+        drawHaCards();
+      });
+      pick.title=title;pick.setAttribute('aria-label',title);
+      pick.setAttribute('aria-pressed',String(id===(card.icon||0)));
+      drawIcon(pick,id);
+    });
     const size=haNode(edit,'div','row');
     for(const [pos,label,max] of [[2,'Ширина',4],[3,'Высота',5]]) {
       const select=haNode(haNode(size,'label','',label),'select','');
@@ -1073,9 +1147,11 @@ function stationKey(name) {
 function fillQuality(select, variants, current) {
   select.textContent = '';
   for (const s of variants) {
-    if (s.bitrate > 0 && s.bitrate <= 128 && !Array.from(select.options).some(o => o.value === s.url)) {
-      select.add(new Option(qualityLabel(s), s.url));
-    }
+    if (!(s.bitrate > 0 && s.bitrate <= 128) || !s.url) continue;
+    const label = qualityLabel(s);
+    const existing = Array.from(select.options).find(o => o.value === s.url || o.text === label);
+    if (!existing) select.add(new Option(label, s.url));
+    else if (s.url === current) existing.value = current;
   }
   if (!select.options.length) select.add(new Option('Нет проверенных потоков', ''));
   select.disabled = select.options.length < 2;
@@ -1212,8 +1288,8 @@ async function searchStations() {
       groups.get(key).push(s);
     }
     for (const variants of groups.values()) {
-      let station = variants[0];
       let saved = variants.find(s => s.saved);
+      let station = saved || variants[0];
       const select = document.createElement('select');
       select.setAttribute('aria-label', 'Качество ' + station.name);
       fillQuality(select, variants, station.url);

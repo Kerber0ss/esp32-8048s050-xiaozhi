@@ -597,13 +597,13 @@ esp_err_t HandleStatus(httpd_req_t* req) {
         cJSON_AddNumberToObject(screen, "brightness", backlight->brightness());
     }
     auto display = board.GetDisplay();
-    const char* theme = "";
+    std::string theme;
     if (display && display->GetTheme() != nullptr) {
-        theme = display->GetTheme()->name().c_str();
+        theme = display->GetTheme()->name();
         cJSON_AddNumberToObject(screen, "width", display->width());
         cJSON_AddNumberToObject(screen, "height", display->height());
     }
-    cJSON_AddStringToObject(screen, "theme", theme);
+    cJSON_AddStringToObject(screen, "theme", theme.c_str());
 
     const ModuleFlags modules = PanelStorage::GetInstance().GetModules();
     cJSON* module_json = cJSON_CreateObject();

@@ -414,8 +414,6 @@ public:
         spectrum_timer_ = lv_timer_create(OnSpectrumTimer, 140, this);
     }
 
-    // The idle screen keeps its fixed palette: a theme switch from the panel
-    // must not repaint the top strip or the subtitle bar.
     void SetTheme(Theme* theme) override {
         LcdDisplay::SetTheme(theme);
         DisplayLockGuard lock(this);
@@ -991,8 +989,39 @@ private:
     // Recolours the base-class chrome (screen, top strip, subtitle bar) to the
     // idle palette and enlarges the clock. The panel light/dark setting no
     // longer changes this screen.
+    // Inherited LVGL style filter also covers rows created after a theme switch.
+    // Only map our UI colors. Pairing colors and image pixels stay untouched.
+    static lv_color_t LightPalette(const lv_color_filter_dsc_t*, lv_color_t color, lv_opa_t) {
+        switch (lv_color_to_u32(color) & 0xffffff) {
+            case kBgHex:
+                return lv_color_hex(0xe5eef2);
+            case kPanelHex:
+                return lv_color_hex(0xffffff);
+            case kPanelAltHex:
+                return lv_color_hex(0xeef4f7);
+            case kLineHex:
+                return lv_color_hex(0xc3d4dc);
+            case kTextHex:
+                return lv_color_hex(0x162c38);
+            case kMutedHex:
+                return lv_color_hex(0x506975);
+            case kAccentHex:
+                return lv_color_hex(0x006a51);
+            case kAccentDeepHex:
+                return lv_color_hex(0xc1efdf);
+            default:
+                return color;
+        }
+    }
+
     void ApplyChromeLocked() {
         lv_obj_t* screen = lv_screen_active();
+        static lv_color_filter_dsc_t light_filter{};
+        lv_color_filter_dsc_init(&light_filter, LightPalette);
+        const bool light = GetTheme() && GetTheme()->name() == "light";
+        lv_obj_set_style_color_filter_dsc(screen, light ? &light_filter : nullptr, 0);
+        lv_obj_set_style_color_filter_opa(screen, light ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_invalidate(screen);
         lv_obj_set_style_bg_color(screen, lv_color_hex(kBgHex), 0);
         lv_obj_set_style_text_color(screen, lv_color_hex(kTextHex), 0);
         if (container_ != nullptr) {
@@ -1589,7 +1618,8 @@ private:
             const auto& b = entity.box;
             signature += entity.entity_id + ":" + entity.name + "=" + entity.state + ";" +
                          std::to_string(b.x) + "," + std::to_string(b.y) + "," +
-                         std::to_string(b.w) + "," + std::to_string(b.h);
+                         std::to_string(b.w) + "," + std::to_string(b.h) + ":" +
+                         std::to_string(entity.icon);
         }
         if (signature == ha_signature_) {
             return;
@@ -1633,15 +1663,37 @@ private:
                 MakeLabel(row, entity.button && entity.can_toggle ? "Нажать" : entity.state.c_str(),
                           box.h > 1 ? TitleFont() : BodyFont(),
                           on || (entity.button && entity.can_toggle) ? kAccentHex : kTextHex);
-            const int inner = width - 24;
+            // Persistent icon IDs, in the same order as haIcons in panel_ui.cc.
+            static constexpr const char* icons[] = {nullptr,
+                                                    MATERIAL_SYMBOLS_DEVICE_THERMOSTAT,
+                                                    MATERIAL_SYMBOLS_BATTERY_ANDROID_FRAME_BOLT,
+                                                    MATERIAL_SYMBOLS_BRIGHTNESS_6,
+                                                    MATERIAL_SYMBOLS_POWER_SETTINGS_NEW,
+                                                    MATERIAL_SYMBOLS_HOME,
+                                                    MATERIAL_SYMBOLS_LOCK,
+                                                    MATERIAL_SYMBOLS_WIFI,
+                                                    MATERIAL_SYMBOLS_MUSIC_NOTE,
+                                                    MATERIAL_SYMBOLS_FAVORITE,
+                                                    MATERIAL_SYMBOLS_SCHEDULE,
+                                                    MATERIAL_SYMBOLS_NOTIFICATIONS,
+                                                    MATERIAL_SYMBOLS_STAR};
+            static_assert(sizeof(icons) / sizeof(icons[0]) == ha::kIconCount + 1);
+            int left = 12;
+            if (entity.icon > 0 && entity.icon <= ha::kIconCount) {
+                if (auto* glyph = MakeLabel(row, icons[entity.icon], SmallIconFont(), kAccentHex)) {
+                    lv_obj_align(glyph, LV_ALIGN_LEFT_MID, left, 0);
+                    left += 28;
+                }
+            }
+            const int inner = width - left - 12;
             if (name && value) {
                 lv_obj_set_width(name, stacked ? inner : inner * 2 / 3 - 6);
                 lv_obj_set_width(value, stacked ? inner : inner / 3);
                 lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
                 lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
-                lv_obj_align(name, LV_ALIGN_LEFT_MID, 12, stacked ? (box.h > 1 ? -22 : -12) : 0);
+                lv_obj_align(name, LV_ALIGN_LEFT_MID, left, stacked ? (box.h > 1 ? -22 : -12) : 0);
                 lv_obj_align(value, stacked ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID,
-                             stacked ? 12 : -12, stacked ? (box.h > 1 ? 13 : 12) : 0);
+                             stacked ? left : -12, stacked ? (box.h > 1 ? 13 : 12) : 0);
                 lv_obj_set_style_text_align(value,
                                             stacked ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT, 0);
             }
