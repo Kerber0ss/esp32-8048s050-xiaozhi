@@ -196,6 +196,9 @@ void McpServer::AddCommonTools() {
         "the conversation automatically when audio is ready. No spoken confirmation needed.",
         PropertyList({Property("id", kPropertyTypeString)}),
         [](const PropertyList& properties) -> ToolResult {
+            if (Application::GetInstance().RadioStartBlocked()) {
+                return std::unexpected("Radio was stopped by the user");
+            }
             panel::RadioStation station;
             std::string error;
             if (!radio::ResolveCandidate(properties["id"].value<std::string>(), &station, &error)) {
@@ -216,7 +219,7 @@ void McpServer::AddCommonTools() {
 
     AddTool("self.radio.stop", "Stop internet radio playback.", PropertyList(),
             [](const PropertyList& properties) -> ReturnValue {
-                radio::RadioPlayer::GetInstance().Stop();
+                Application::GetInstance().StopRadioTurn();
                 return true;
             });
 

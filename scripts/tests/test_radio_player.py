@@ -238,7 +238,9 @@ class RadioWiringTests(unittest.TestCase):
         self.assertIn("'/api/v1/radio/stop'", ui)
 
     def test_conversation_takes_the_speaker_from_the_radio(self):
-        self.assertIn("RadioPlayer::GetInstance().Stop()", APPLICATION.read_text())
+        application = APPLICATION.read_text()
+        self.assertIn("RadioPlayer::GetInstance().Pause()", application)
+        self.assertIn("RadioPlayer::GetInstance().Resume()", application)
 
     def test_mcp_exposes_the_radio_tools(self):
         server = MCP_SERVER.read_text()

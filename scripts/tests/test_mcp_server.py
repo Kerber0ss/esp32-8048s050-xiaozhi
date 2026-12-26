@@ -45,6 +45,8 @@ class McpServerTest(unittest.TestCase):
                     bool stopped = false;
                     DeviceState state = kDeviceStateIdle;
                     DeviceState GetDeviceState() const { return state; }
+                    bool RadioStartBlocked() const { return false; }
+                    void StopRadioTurn() { stopped = true; }
                     void AbortSpeaking(AbortReason) { aborted = true; }
                     void StopListening() { stopped = true; }
                     std::vector<std::function<void()>> pending;

@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "audio/listening_guard.h"
 #include "audio_service.h"
 #include "device_state.h"
 #include "device_state_machine.h"
@@ -102,6 +103,10 @@ public:
 
     // Main task only, once a station has decoded playable audio.
     bool PrepareRadioPlayback();
+    bool RadioStartBlocked() const { return radio_stop_received_; }
+    // Stop the radio from a server tool and close the voice turn. Safe to call
+    // from any task; the work is queued on the main task.
+    void StopRadioTurn();
     void AbortSpeaking(AbortReason reason);
 
     /**
@@ -183,6 +188,10 @@ private:
     int64_t tx_backoff_until_us_ = 0;
     int64_t tx_backoff_log_time_us_ = 0;
     int tx_fail_streak_ = 0;
+    ListeningGuard listening_guard_;
+    bool interrupted_radio_ = false;
+    bool radio_stop_received_ = false;
+    void EndVoiceTurn(const char* reason);
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
 

@@ -284,6 +284,17 @@ void RadioPlayer::SetState(State state, const std::string& error) {
 }
 
 bool RadioPlayer::Play(const panel::RadioStation& station, std::string* error) {
+    {
+        // An explicit request replaces whatever a voice turn had paused.
+        std::lock_guard<std::mutex> lock(mutex_);
+        paused_ = false;
+        auto_resume_ = false;
+        resume_ = {};
+    }
+    return Start(station, error);
+}
+
+bool RadioPlayer::Start(const panel::RadioStation& station, std::string* error) {
     auto fail = [error](const std::string& message) {
         if (error != nullptr) {
             *error = message;
@@ -324,6 +335,10 @@ bool RadioPlayer::Play(const panel::RadioStation& station, std::string* error) {
                 auto* self = static_cast<RadioPlayer*>(arg);
                 self->Run(self->pending_);
                 self->task_running_.store(false);
+                // The voice turn may end while the stream is still closing.
+                // Resume only from idle so a new conversation keeps the pause.
+                if (Application::GetInstance().GetDeviceState() == kDeviceStateIdle)
+                    self->Resume();
                 vTaskDelete(nullptr);
             },
             "radio_player", 8192, this, 3, nullptr) != pdPASS) {
@@ -334,7 +349,58 @@ bool RadioPlayer::Play(const panel::RadioStation& station, std::string* error) {
     return true;
 }
 
-void RadioPlayer::Stop() { stop_requested_.store(true); }
+void RadioPlayer::Pause() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!task_running_.load() || paused_ || status_.state == State::kError)
+            return;
+        resume_ = pending_;
+        paused_ = true;
+        auto_resume_ = true;
+    }
+    ESP_LOGI(kTag, "Paused for a voice turn");
+    stop_requested_.store(true);
+}
+
+bool RadioPlayer::Resume() {
+    panel::RadioStation station;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!paused_ || !auto_resume_ || task_running_.load())
+            return false;
+        // One automatic attempt per pause: a failed station must not make the
+        // player task restart itself in a loop.
+        auto_resume_ = false;
+        station = resume_;
+    }
+    std::string error;
+    if (!Start(station, &error)) {
+        ESP_LOGW(kTag, "Resume %s failed: %s", station.name.c_str(), error.c_str());
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        paused_ = false;
+        resume_ = {};
+    }
+    ESP_LOGI(kTag, "Resumed %s", station.name.c_str());
+    return true;
+}
+
+void RadioPlayer::Stop() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        paused_ = false;
+        auto_resume_ = false;
+        resume_ = {};
+    }
+    stop_requested_.store(true);
+}
+
+bool RadioPlayer::IsActive() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return task_running_.load() || paused_;
+}
 
 void RadioPlayer::Run(const panel::RadioStation& station) {
     auto& board = Board::GetInstance();

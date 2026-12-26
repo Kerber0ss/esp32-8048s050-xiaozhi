@@ -84,6 +84,9 @@ class StartupAssetsTests(unittest.TestCase):
                 }
                 template <class T>
                 void SetOnStarted(T) {}
+                void Pause() {}
+                bool Resume() { return false; }
+                bool IsActive() { return false; }
                 void Stop() {}
             };
             }  // namespace radio
