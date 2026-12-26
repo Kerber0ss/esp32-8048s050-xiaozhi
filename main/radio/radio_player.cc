@@ -1,4 +1,5 @@
 #include "radio/radio_player.h"
+#include "radio/mp3_library.h"
 
 #include <algorithm>
 #include <cctype>
@@ -274,7 +275,43 @@ void RadioPlayer::SetOnStarted(StartedCallback callback) {
 
 Status RadioPlayer::GetStatus() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return status_;
+    return status_.local ? Status{} : status_;
+}
+
+Status RadioPlayer::GetMusicStatus() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto result = status_.local ? status_ : Status{};
+    result.held = result.local && hold_.load();
+    return result;
+}
+
+bool RadioPlayer::PlayFile(const std::string& path, std::string* error) {
+    if (!mp3::Ready() || !mp3::IsTrack(path)) {
+        if (error)
+            *error = mp3::Ready() ? "Неверный путь MP3" : "SD-карта отключена";
+        return false;
+    }
+    panel::RadioStation track;
+    track.url = path;
+    track.name = path.substr(path.rfind('/') + 1);
+    return Start(track, error, true);
+}
+
+void RadioPlayer::HoldFile(bool hold) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (local_ && task_running_)
+        hold_.store(hold);
+}
+
+void RadioPlayer::StopFile() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!local_)
+        return;
+    paused_ = false;
+    auto_resume_ = false;
+    resume_ = {};
+    hold_.store(false);
+    stop_requested_.store(true);
 }
 
 void RadioPlayer::SetState(State state, const std::string& error) {
@@ -294,22 +331,25 @@ bool RadioPlayer::Play(const panel::RadioStation& station, std::string* error) {
     return Start(station, error);
 }
 
-bool RadioPlayer::Start(const panel::RadioStation& station, std::string* error) {
+bool RadioPlayer::Start(const panel::RadioStation& station, std::string* error, bool local,
+                        size_t offset) {
     auto fail = [error](const std::string& message) {
         if (error != nullptr) {
             *error = message;
         }
         return false;
     };
-    if (station.bitrate > 128 || RoksRate(station.url) > 128) {
-        return fail("выберите поток до 128 кбит/с");
-    }
-    if (!panel::PanelStorage::GetInstance().GetModules().radio) {
-        return fail("модуль радио выключен в панели");
-    }
-    std::string url_error;
-    if (!panel::IsValidHttpUrl(station.url, false, &url_error)) {
-        return fail("некорректный URL станции: " + url_error);
+    if (!local) {
+        if (station.bitrate > 128 || RoksRate(station.url) > 128) {
+            return fail("выберите поток до 128 кбит/с");
+        }
+        if (!panel::PanelStorage::GetInstance().GetModules().radio) {
+            return fail("модуль радио выключен в панели");
+        }
+        std::string url_error;
+        if (!panel::IsValidHttpUrl(station.url, false, &url_error)) {
+            return fail("некорректный URL станции: " + url_error);
+        }
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -323,9 +363,18 @@ bool RadioPlayer::Start(const panel::RadioStation& station, std::string* error) 
         }
         stop_requested_.store(false);
         task_running_.store(true);
+        if (local && !offset) {
+            paused_ = false;
+            auto_resume_ = false;
+            resume_ = {};
+        }
+        local_ = local;
+        offset_ = offset;
+        hold_ = false;
         pending_ = station;
         status_ = {};
         status_.state = State::kConnecting;
+        status_.local = local;
         status_.station_id = station.id;
         status_.name = station.name;
         status_.url = station.url;
@@ -354,6 +403,7 @@ void RadioPlayer::Pause() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!task_running_.load() || paused_ || status_.state == State::kError)
             return;
+        resume_local_ = local_;
         resume_ = pending_;
         paused_ = true;
         auto_resume_ = true;
@@ -364,6 +414,7 @@ void RadioPlayer::Pause() {
 
 bool RadioPlayer::Resume() {
     panel::RadioStation station;
+    bool local;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!paused_ || !auto_resume_ || task_running_.load())
@@ -372,9 +423,10 @@ bool RadioPlayer::Resume() {
         // player task restart itself in a loop.
         auto_resume_ = false;
         station = resume_;
+        local = resume_local_;
     }
     std::string error;
-    if (!Start(station, &error)) {
+    if (!Start(station, &error, local, local ? offset_.load() : 0)) {
         ESP_LOGW(kTag, "Resume %s failed: %s", station.name.c_str(), error.c_str());
         return false;
     }
@@ -413,7 +465,14 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
     std::string content_type;
     std::unique_ptr<Http> http;
     auto stream = station;
-    if (!OpenStream(board.GetNetwork(), stream, &error, &http, &content_type)) {
+    std::unique_ptr<mp3::File> file;
+    if (local_) {
+        file = mp3::Open(station.url, offset_);
+        if (!file) {
+            SetState(State::kError, "Файл MP3 недоступен");
+            return;
+        }
+    } else if (!OpenStream(board.GetNetwork(), stream, &error, &http, &content_type)) {
         ESP_LOGW(kTag, "Open %s failed: %s", station.url.c_str(), error.c_str());
         SetState(State::kError, error);
         SetDisplayMessage("");
@@ -438,7 +497,8 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
     esp_audio_simple_dec_handle_t decoder = nullptr;
     if (registered != ESP_AUDIO_ERR_OK ||
         esp_audio_simple_dec_open(&config, &decoder) != ESP_AUDIO_ERR_OK) {
-        http->Close();
+        if (http)
+            http->Close();
         SetState(State::kError, "не удалось открыть аудиодекодер");
         return;
     }
@@ -459,27 +519,41 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
     const int64_t begun_ms = esp_timer_get_time() / 1000;
 
     while (!stop_requested_.load() && error.empty()) {
-        if (esp_timer_get_time() / 1000 - begun_ms > kMaxSessionMs) {
+        if (!file && esp_timer_get_time() / 1000 - begun_ms > kMaxSessionMs) {
             ESP_LOGI(kTag, "Session limit reached, stopping");
             break;
         }
-        auto read =
-            http->Read(reinterpret_cast<char*>(input.data() + buffered), input.size() - buffered);
-        if (!read) {
-            error = std::string("сеть: ") + read.error().Name();
-            break;
+        int count;
+        if (file) {
+            while (hold_ && !stop_requested_)
+                vTaskDelay(pdMS_TO_TICKS(25));
+            if (stop_requested_)
+                break;
+            count = file->Read(input.data() + buffered, input.size() - buffered);
+            if (count < 0 || static_cast<size_t>(count) > input.size() - buffered) {
+                error = "Ошибка чтения SD";
+                break;
+            }
+        } else {
+            auto read = http->Read(reinterpret_cast<char*>(input.data() + buffered),
+                                   input.size() - buffered);
+            if (!read) {
+                error = std::string("сеть: ") + read.error().Name();
+                break;
+            }
+            count = *read;
         }
         if (!started && esp_timer_get_time() / 1000 - begun_ms > 15000) {
             error = "нет декодируемых аудиокадров";
             break;
         }
-        if (*read <= 0) {
+        if (count <= 0) {
             break;  // The stream ended.
         }
-        buffered += static_cast<size_t>(*read);
+        buffered += static_cast<size_t>(count);
         // Prime once. The HTTP client's bounded receive queue then refills
         // while I2S consumes this first batch.
-        if (!started && buffered < input.size()) {
+        if (!file && !started && buffered < input.size()) {
             continue;
         }
         esp_audio_simple_dec_raw_t raw = {};
@@ -497,6 +571,8 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
                 error = "ошибка декодирования аудио: " + std::to_string(result);
                 break;
             }
+            if (file)
+                offset_ += raw.consumed;
             raw.buffer += raw.consumed;
             raw.len -= raw.consumed;
             if (!out.decoded_size) {
@@ -582,7 +658,7 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
                             std::lock_guard<std::mutex> lock(mutex_);
                             callback = on_started_;
                         }
-                        if (callback) {
+                        if (!file && callback) {
                             callback(stream);
                         }
                     }
@@ -599,7 +675,8 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
         codec->WritePlayback(pending.data(), static_cast<int>(pending.size()));
     }
     esp_audio_simple_dec_close(decoder);
-    http->Close();
+    if (http)
+        http->Close();
     SetDisplayMessage("");
     {
         std::lock_guard<std::mutex> lock(mutex_);

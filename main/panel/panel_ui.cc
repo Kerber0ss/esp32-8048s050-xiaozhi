@@ -120,19 +120,6 @@ button.btn:disabled{opacity:.5;cursor:default}
     </div>
   </div>
   <div class="card">
-    <h2>Аватар</h2>
-    <p class="hint" id="avatar-info">Загрузка…</p>
-    <div id="avatar-controls">
-      <div class="row">
-        <label class="btn secondary" style="flex-direction:row;cursor:pointer">Выбрать фото<input id="avatar-file" type="file" accept="image/*" hidden></label>
-        <button id="avatar-upload" class="btn" disabled>Загрузить на плату</button>
-        <button id="avatar-clear" class="btn danger">Встроенный аватар</button>
-      </div>
-      <p class="hint" id="avatar-status"></p>
-      <p class="hint">Фото обрезается по центру до 320×320 и переводится в RGB565 прямо в браузере; плата хранит готовые пиксели в разделе avatar_data. Смена применяется после перезагрузки платы. Свой аватар статичный — моргание и артикуляция остаются у встроенного.</p>
-    </div>
-  </div>
-  <div class="card">
     <h2>Состояние</h2>
     <div class="grid">
       <div>
@@ -596,106 +583,6 @@ $('ww-test').addEventListener('click', async () => {
   } finally {
     if (wakeWordTestTimer === null) btn.disabled = false;
   }
-});
-
-const AVATAR_SIZE = 320;
-let avatarPixels = null;
-
-async function loadAvatar() {
-  try {
-    const a = await api('GET', '/api/v1/avatar');
-    $('avatar-controls').style.display = a.supported ? '' : 'none';
-    if (!a.supported) {
-      $('avatar-info').textContent = 'В этой прошивке нет раздела avatar_data; свой аватар недоступен.';
-      return;
-    }
-    $('avatar-info').textContent = a.stored
-      ? ('Свой аватар ' + a.width + '×' + a.height + ', ' + fmtBytes(a.bytes) + '.')
-      : 'Сейчас встроенный анимированный аватар.';
-  } catch (e) {
-    $('avatar-info').textContent = 'Ошибка загрузки: ' + e.message;
-  }
-}
-
-function decodeImage(file) {
-  if (typeof createImageBitmap === 'function') return createImageBitmap(file);
-  // Older Safari has no createImageBitmap; decode through an <img> instead.
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const image = new Image();
-    image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
-    image.onerror = () => { URL.revokeObjectURL(url); reject(new Error('не удалось открыть файл')); };
-    image.src = url;
-  });
-}
-
-$('avatar-file').addEventListener('change', async (event) => {
-  const file = event.target.files[0];
-  avatarPixels = null;
-  $('avatar-upload').disabled = true;
-  if (!file) return;
-  $('avatar-status').textContent = 'Готовлю изображение…';
-  try {
-    const bitmap = await decodeImage(file);
-    const canvas = document.createElement('canvas');
-    canvas.width = AVATAR_SIZE;
-    canvas.height = AVATAR_SIZE;
-    const ctx = canvas.getContext('2d');
-    const scale = Math.max(AVATAR_SIZE / bitmap.width, AVATAR_SIZE / bitmap.height);
-    const width = Math.round(bitmap.width * scale);
-    const height = Math.round(bitmap.height * scale);
-    ctx.drawImage(bitmap, Math.round((AVATAR_SIZE - width) / 2), Math.round((AVATAR_SIZE - height) / 2), width, height);
-    const source = ctx.getImageData(0, 0, AVATAR_SIZE, AVATAR_SIZE).data;
-    const out = new Uint8Array(AVATAR_SIZE * AVATAR_SIZE * 2);
-    for (let i = 0, o = 0; i < source.length; i += 4, o += 2) {
-      const value = ((source[i] >> 3) << 11) | ((source[i + 1] >> 2) << 5) | (source[i + 2] >> 3);
-      out[o] = value & 0xff;
-      out[o + 1] = value >> 8;
-    }
-    avatarPixels = out;
-    $('avatar-upload').disabled = false;
-    $('avatar-status').textContent = 'Фото готово: ' + fmtBytes(out.length) + '. Нажмите «Загрузить на плату».';
-  } catch (e) {
-    $('avatar-status').textContent = 'Не удалось прочитать изображение: ' + e.message;
-  } finally {
-    event.target.value = '';
-  }
-});
-
-$('avatar-upload').addEventListener('click', async () => {
-  if (!avatarPixels) return;
-  const btn = $('avatar-upload');
-  btn.disabled = true;
-  $('avatar-status').textContent = 'Загрузка…';
-  try {
-    const response = await fetch('/api/v1/avatar', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'X-Panel-Request': '1', 'Content-Type': 'application/octet-stream' },
-      body: avatarPixels
-    });
-    const data = await response.json().catch(() => null);
-    if (!response.ok) throw new Error((data && data.error) || ('HTTP ' + response.status));
-    $('avatar-status').textContent = 'Сохранено; перезагрузите плату, чтобы фото появилось на экране.';
-    showToast('Аватар сохранён');
-    loadAvatar();
-  } catch (e) {
-    $('avatar-status').textContent = 'Ошибка: ' + e.message;
-  } finally {
-    btn.disabled = false;
-  }
-});
-
-$('avatar-clear').addEventListener('click', async () => {
-  if (!confirm('Вернуть встроенный аватар? Фото будет удалено с платы.')) return;
-  try {
-    await api('DELETE', '/api/v1/avatar');
-    avatarPixels = null;
-    $('avatar-upload').disabled = true;
-    $('avatar-status').textContent = 'Сохранено; перезагрузите плату, чтобы вернулся встроенный аватар.';
-    showToast('Фото удалено');
-    loadAvatar();
-  } catch (e) { showToast(e.message, true); }
 });
 
 const haPath = '/api/v1/home-assistant';
@@ -1319,7 +1206,7 @@ document.querySelectorAll('nav button').forEach((button) => {
     activeTab = button.dataset.tab;
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b === button));
     document.querySelectorAll('.tab').forEach(tab => tab.classList.toggle('active', tab.id === 'tab-' + activeTab));
-    if (activeTab === 'device') { loadStatus(); loadWakeWord(); loadAvatar(); }
+    if (activeTab === 'device') { loadStatus(); loadWakeWord(); }
     if (activeTab === 'ha') loadHa();
     if (activeTab === 'radio') { loadStations(); loadPlayback(); }
     if (activeTab === 'weather') loadWeather();
@@ -1328,7 +1215,6 @@ document.querySelectorAll('nav button').forEach((button) => {
 
 loadStatus();
 loadWakeWord();
-loadAvatar();
 loadHa();
 loadStations();
 loadWeather();

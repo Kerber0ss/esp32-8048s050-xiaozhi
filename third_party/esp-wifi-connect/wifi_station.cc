@@ -268,6 +268,14 @@ void WifiStation::HandleScanResult() {
     }
     free(ap_records);
 
+    // Try the selected default first, preserving RSSI order among its BSSIDs
+    // and falling back to the other saved networks when it is unavailable.
+    if (!ssid_list.empty()) {
+        std::stable_partition(
+            connect_queue_.begin(), connect_queue_.end(),
+            [&](const WifiApRecord& ap) { return ap.ssid == ssid_list.front().ssid; });
+    }
+
     if (connect_queue_.empty()) {
         if (last_scan_used_saved_channels_) {
             ESP_LOGI(TAG, "No AP on saved channels, starting full scan");

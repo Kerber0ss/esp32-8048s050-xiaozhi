@@ -8,7 +8,6 @@
 #include "application.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
-#include "avatar_storage.h"
 #include "backlight.h"
 #include "board.h"
 #include "cjson_utils.h"
@@ -489,7 +488,7 @@ esp_err_t HandlePutSettings(httpd_req_t* req) {
         if (!PanelStorage::GetInstance().SaveModules(flags, &error)) {
             return SendError(req, "500 Internal Server Error", error);
         }
-        if (!flags.radio) {
+        if (!flags.radio && !radio::RadioPlayer::GetInstance().GetMusicStatus().local) {
             radio::RadioPlayer::GetInstance().Stop();
         }
     }
@@ -1463,7 +1462,8 @@ esp_err_t HandleSearchRadio(httpd_req_t* req) {
 }
 
 esp_err_t HandleStopRadio(httpd_req_t* req) {
-    radio::RadioPlayer::GetInstance().Stop();
+    if (!radio::RadioPlayer::GetInstance().GetMusicStatus().local)
+        radio::RadioPlayer::GetInstance().Stop();
     return SendPlayback(req);
 }
 
@@ -1487,88 +1487,6 @@ esp_err_t HandleResetWifi(httpd_req_t* req) {
         Application::GetInstance().Reboot();
     });
     return sent;
-}
-
-// ---- avatar endpoints ----
-
-esp_err_t HandleGetAvatar(httpd_req_t* req) {
-    const avatar::Info info = avatar::GetInfo();
-    CJsonUniquePtr root(cJSON_CreateObject());
-    if (!root) {
-        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
-    }
-    cJSON_AddBoolToObject(root.get(), "supported", info.supported);
-    cJSON_AddBoolToObject(root.get(), "stored", info.stored);
-    cJSON_AddNumberToObject(root.get(), "width", info.width);
-    cJSON_AddNumberToObject(root.get(), "height", info.height);
-    cJSON_AddNumberToObject(root.get(), "bytes", static_cast<double>(info.bytes));
-    return SendJson(req, root.get());
-}
-
-// The browser converts the photo to the same RGB565 canvas as the built-in
-// avatar, so the device stores and draws raw pixels without an image decoder.
-esp_err_t HandlePutAvatar(httpd_req_t* req) {
-    if (req->content_len != static_cast<int>(avatar::kPixelBytes)) {
-        return SendError(req, "400 Bad Request",
-                         "ожидается изображение 320×320 RGB565 (204 800 байт)");
-    }
-    std::string content_type;
-    if (ReadHeader(req, "Content-Type", content_type) && !content_type.empty() &&
-        content_type != "application/octet-stream") {
-        return SendError(req, "400 Bad Request", "ожидается application/octet-stream");
-    }
-    auto* body = static_cast<uint8_t*>(heap_caps_malloc(avatar::kPixelBytes, MALLOC_CAP_SPIRAM));
-    if (body == nullptr) {
-        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
-    }
-    size_t received = 0;
-    size_t timeouts = 0;
-    bool read_ok = true;
-    while (received < avatar::kPixelBytes) {
-        int result = httpd_req_recv(req, reinterpret_cast<char*>(body + received),
-                                    avatar::kPixelBytes - received);
-        if (result == HTTPD_SOCK_ERR_TIMEOUT && timeouts++ < kMaxRequestAttempts) {
-            continue;
-        }
-        if (result <= 0) {
-            read_ok = false;
-            break;
-        }
-        received += static_cast<size_t>(result);
-    }
-    std::string error;
-    const bool saved = read_ok && avatar::Save(body, avatar::kPixelBytes, &error);
-    heap_caps_free(body);
-    if (!read_ok) {
-        return SendError(req, "400 Bad Request", "не удалось прочитать тело запроса");
-    }
-    if (!saved) {
-        return SendError(req, "400 Bad Request", error);
-    }
-    CJsonUniquePtr root(cJSON_CreateObject());
-    if (!root) {
-        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
-    }
-    cJSON_AddBoolToObject(root.get(), "ok", true);
-    cJSON_AddBoolToObject(root.get(), "restart_required", true);
-    return SendJson(req, root.get());
-}
-
-esp_err_t HandleDeleteAvatar(httpd_req_t* req) {
-    if (!avatar::Clear()) {
-        const avatar::Info info = avatar::GetInfo();
-        if (!info.supported) {
-            return SendError(req, "400 Bad Request", "нет раздела avatar_data в этой разметке");
-        }
-        return SendError(req, "500 Internal Server Error", "не удалось стереть аватар");
-    }
-    CJsonUniquePtr root(cJSON_CreateObject());
-    if (!root) {
-        return SendError(req, "500 Internal Server Error", "недостаточно памяти");
-    }
-    cJSON_AddBoolToObject(root.get(), "ok", true);
-    cJSON_AddBoolToObject(root.get(), "restart_required", true);
-    return SendJson(req, root.get());
 }
 
 template <esp_err_t (*Handler)(httpd_req_t*)>
@@ -1617,9 +1535,6 @@ const HandlerEntry kHandlers[] = {
     {"/api/v1/radio/play", HTTP_POST, Guarded<HandleStartRadio>},
     {"/api/v1/radio/stop", HTTP_POST, Guarded<HandleStopRadio>},
     {"/api/v1/radio/search", HTTP_POST, Guarded<HandleSearchRadio>},
-    {"/api/v1/avatar", HTTP_GET, HandleGetAvatar},
-    {"/api/v1/avatar", HTTP_POST, Guarded<HandlePutAvatar>},
-    {"/api/v1/avatar", HTTP_DELETE, Guarded<HandleDeleteAvatar>},
 };
 
 }  // namespace
