@@ -94,10 +94,65 @@ class RadioResamplerTests(unittest.TestCase):
                 for (size_t i = 0; i + 1 < halves.size() && i < whole.size(); ++i) {{
                     assert(std::abs(halves[i] - whole[i]) <= 1);
                 }}
+                // Network and MPEG boundaries need not align with output ticks.
+                for (int rate : {{8000, 22050, 44100, 48000}}) {{
+                    once.Reset(rate, 24000);
+                    split.Reset(rate, 24000);
+                    whole.clear();
+                    halves.clear();
+                    once.Process(ramp.data(), ramp.size(), &whole);
+                    size_t offset = 0;
+                    while (offset < ramp.size()) {{
+                        size_t n = 1 + offset % 1152;
+                        if (n > ramp.size() - offset) n = ramp.size() - offset;
+                        split.Process(ramp.data() + offset, n, &halves);
+                        offset += n;
+                    }}
+                    assert(whole == halves);
+                    assert(whole.size() == ((ramp.size() - 1) * 24000 + rate - 1) / rate);
+                }}
                 return 0;
             }}
         '''
         self.compile_and_run(driver)
+
+
+    def test_handoff_closes_chat_only_for_playable_states(self):
+        app = APPLICATION.read_text()
+        method = app[app.index("bool Application::PrepareRadioPlayback()"):
+                     app.index("void Application::AbortSpeaking")]
+        self.compile_and_run(r"""
+            #include <cassert>
+            enum State { kDeviceStateIdle, kDeviceStateSpeaking, kDeviceStateListening,
+                         kDeviceStateNotifying, kDeviceStateUpgrading };
+            constexpr int kAbortReasonNone = 0;
+            struct Application {
+                State state;
+                int closed = 0, aborted = 0;
+                Application* protocol_ = this;
+                struct Audio { int resets = 0; void ResetDecoder() { ++resets; } } audio_service_;
+                State GetDeviceState() { return state; }
+                bool SetDeviceState(State s) { state = s; return true; }
+                bool IsAudioChannelOpened() { return true; }
+                void CloseAudioChannel() { ++closed; }
+                void AbortSpeaking(int) { ++aborted; }
+                bool PrepareRadioPlayback();
+            };
+        """ + method + r"""
+            int main() {
+                for (int i = 0; i <= kDeviceStateUpgrading; ++i) {
+                    Application app{static_cast<State>(i)};
+                    bool allowed = i <= kDeviceStateListening;
+                    assert(app.PrepareRadioPlayback() == allowed);
+                    assert(app.closed == allowed && app.audio_service_.resets == allowed);
+                    assert(app.aborted == (i == kDeviceStateSpeaking));
+                    assert(app.state == (allowed ? kDeviceStateIdle : i));
+                }
+                Application local{kDeviceStateIdle};
+                local.protocol_ = nullptr;
+                assert(local.PrepareRadioPlayback() && !local.closed);
+            }
+        """)
 
 
 SEARCH = ROOT / "main" / "radio" / "radio_search.cc"

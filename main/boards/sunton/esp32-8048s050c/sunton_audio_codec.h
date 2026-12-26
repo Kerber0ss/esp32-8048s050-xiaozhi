@@ -41,7 +41,9 @@ protected:
     int Write(const int16_t* data, int samples) override;
 
 private:
-    std::mutex data_if_mutex_;
+    // Independent I2S peripherals: a blocking microphone read must never stall TX.
+    std::mutex read_mutex_;
+    std::mutex write_mutex_;
     std::vector<int32_t> read_buffer_;
     std::vector<int16_t> write_buffer_;
     float hpf_prev_in_ = 0.0f;

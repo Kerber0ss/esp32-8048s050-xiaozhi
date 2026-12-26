@@ -38,7 +38,7 @@ public:
     static RadioPlayer& GetInstance();
 
     // Starts the station in a background task. Fails when the URL is not
-    // playable, the device is not idle or the previous task is still stopping.
+    // playable, the device is busy outside chat or another player is running.
     bool Play(const panel::RadioStation& station, std::string* error);
     void Stop();
 

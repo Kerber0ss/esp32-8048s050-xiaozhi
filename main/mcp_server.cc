@@ -189,7 +189,8 @@ void McpServer::AddCommonTools() {
     AddTool(
         "self.radio.play",
         "Start an internet radio station by the id from self.radio.search or the saved "
-        "catalog. It plays until the user talks to the device.",
+        "catalog. Call immediately when asked to play, even during conversation. The device ends "
+        "the conversation automatically when audio is ready. No spoken confirmation needed.",
         PropertyList({Property("id", kPropertyTypeString)}),
         [](const PropertyList& properties) -> ToolResult {
             panel::RadioStation station;

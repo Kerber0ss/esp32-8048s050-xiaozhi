@@ -100,6 +100,8 @@ public:
                const std::string_view& sound = "");
     void DismissAlert();
 
+    // Main task only, once a station has decoded playable audio.
+    bool PrepareRadioPlayback();
     void AbortSpeaking(AbortReason reason);
 
     /**

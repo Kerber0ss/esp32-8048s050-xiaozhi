@@ -833,6 +833,10 @@ void Application::InitializeProtocol() {
             }
             if (strcmp(state->valuestring, "start") == 0) {
                 Schedule([this]() {
+                    // A late TTS start from a closed session must not reclaim the speaker.
+                    if (!protocol_ || !protocol_->IsAudioChannelOpened()) {
+                        return;
+                    }
                     aborted_ = false;
                     SetDeviceState(kDeviceStateSpeaking);
                 });
@@ -1462,6 +1466,25 @@ void Application::Schedule(std::function<void()>&& callback) {
         main_tasks_.push_back(std::move(callback));
     }
     xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
+}
+
+bool Application::PrepareRadioPlayback() {
+    const auto state = GetDeviceState();
+    if (state != kDeviceStateIdle && state != kDeviceStateListening &&
+        state != kDeviceStateSpeaking) {
+        return false;
+    }
+    if (!SetDeviceState(kDeviceStateIdle)) {
+        return false;
+    }
+    audio_service_.ResetDecoder();
+    if (protocol_ && protocol_->IsAudioChannelOpened()) {
+        if (state == kDeviceStateSpeaking) {
+            AbortSpeaking(kAbortReasonNone);
+        }
+        protocol_->CloseAudioChannel();
+    }
+    return true;
 }
 
 void Application::AbortSpeaking(AbortReason reason) {
