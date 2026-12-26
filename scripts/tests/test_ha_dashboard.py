@@ -108,6 +108,37 @@ int main() {
     ha::RefreshAsync("sensor.a");
     run(job);
     assert(paths.size()==count);
+    assert(!valid(R"({"pages":[]})"));
+    assert(!valid(R"({"pages":[{"title":"","cards":[]}]})"));
+    assert(!valid(R"({"pages":[{"title":"a","cards":[{"id":"sensor.a","name":"","box":[3,0,2,1]}]}]})"));
+    assert(!valid(R"({"pages":[{"title":"a","cards":[{"id":"sensor.a","name":"","box":[0,4,1,2]}]}]})"));
+    assert(!valid(R"({"pages":[{"title":"a","cards":[{"id":"sensor.a","name":"","box":[0,0,2,2]},
+        {"id":"sensor.b","name":"","box":[1,1,1,1]}]}]})"));
+    dashboard = R"({"pages":[{"title":"Дом","cards":[{"id":"button.lamp","name":"Свет","box":[2,1,2,2]}]},
+        {"title":"Этаж","cards":[{"id":"input_button.test","name":"","box":[0,0,1,1]}]}]})";
+    assert(valid(dashboard));
+    ha::Invalidate();
+    response = R"([["button.lamp","Lamp","unknown"]])";
+    ha::RefreshAsync("button.lamp");
+    run(job);
+    ha::Panel page;
+    cards=ha::GetCachedEntities(error,&page);
+    assert(error.empty() && page.title=="Дом" && page.count==2);
+    assert(cards.size()==1 && cards[0].button && cards[0].can_toggle);
+    assert(cards[0].box.x==2 && cards[0].box.h==2);
+    assert(paths[paths.size()-2]=="http://ha.local:8123/api/services/button/press");
+    assert(payload.find("input_button.test")==std::string::npos);
+    response = R"([["input_button.test","Test","unknown"]])";
+    ha::ChangePanel(1);
+    run(job);
+    cards=ha::GetCachedEntities(error,&page);
+    assert(page.title=="Этаж" && page.index==1 && cards.size()==1);
+    response = R"([["input_button.test","Test","unknown"]])";
+    ha::RefreshAsync("input_button.test");
+    run(job);
+    assert(paths[paths.size()-2]=="http://ha.local:8123/api/services/input_button/press");
+    assert(payload.find("button.lamp")==std::string::npos);
+    count=paths.size();
     dashboard = "[]";
     ha::Invalidate();
     ha::RefreshAsync();

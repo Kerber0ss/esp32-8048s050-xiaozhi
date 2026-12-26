@@ -41,6 +41,8 @@
 #include <wifi_manager.h>
 
 // Extra font sizes from the xiaozhi-fonts component (compiled unconditionally).
+LV_FONT_DECLARE(sun_extra_16);
+LV_FONT_DECLARE(sun_extra_30);
 LV_FONT_DECLARE(font_noto_sans_basic_16_4);
 LV_FONT_DECLARE(font_noto_sans_basic_30_4);
 LV_FONT_DECLARE(font_material_symbols_20_4);
@@ -560,6 +562,10 @@ private:
     lv_obj_t* spectrum_bars_[kSpectrumBars] = {};
     // Home Assistant page.
     lv_obj_t* ha_rows_ = nullptr;
+    lv_obj_t* ha_title_ = nullptr;
+    lv_obj_t* ha_prev_ = nullptr;
+    lv_obj_t* ha_next_ = nullptr;
+    lv_obj_t* ha_number_ = nullptr;
     lv_obj_t* ha_status_ = nullptr;
     // Settings page.
     lv_obj_t* settings_volume_ = nullptr;
@@ -875,8 +881,22 @@ private:
     static lv_color_t PanelAltColor() { return lv_color_hex(kPanelAltHex); }
     static lv_color_t LineColor() { return lv_color_hex(kLineHex); }
     static lv_color_t AccentColor() { return lv_color_hex(kAccentHex); }
-    static const lv_font_t* BodyFont() { return &font_noto_sans_basic_16_4; }
-    static const lv_font_t* TitleFont() { return &font_noto_sans_basic_30_4; }
+    static const lv_font_t* BodyFont() {
+        static const auto font = [] {
+            auto copy = font_noto_sans_basic_16_4;
+            copy.fallback = &sun_extra_16;
+            return copy;
+        }();
+        return &font;
+    }
+    static const lv_font_t* TitleFont() {
+        static const auto font = [] {
+            auto copy = font_noto_sans_basic_30_4;
+            copy.fallback = &sun_extra_30;
+            return copy;
+        }();
+        return &font;
+    }
     static const lv_font_t* IconFont() { return &font_material_symbols_30_4; }
     static const lv_font_t* SmallIconFont() { return &font_material_symbols_20_4; }
 
@@ -1494,40 +1514,49 @@ private:
         if (card == nullptr) {
             return;
         }
-        lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(card, 8, 0);
-        lv_obj_set_style_pad_all(card, 16, 0);
-        auto* header = lv_obj_create(card);
-        if (header != nullptr) {
-            lv_obj_remove_style_all(header);
-            lv_obj_set_width(header, lv_pct(100));
-            lv_obj_set_height(header, 44);
-            lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
-            lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
-                                  LV_FLEX_ALIGN_CENTER);
-            lv_obj_remove_flag(header, LV_OBJ_FLAG_SCROLLABLE);
-            MakeLabel(header, "ХА", TitleFont(), kTextHex);
-            MakeIconButton(header, MATERIAL_SYMBOLS_REFRESH, 40, 40, kPanelAltHex, kAccentHex,
-                           OnHaRefresh);
+        lv_obj_set_style_pad_all(card, 0, 0);
+        ha_title_ = MakeLabel(card, "Дом", TitleFont(), kTextHex);
+        if (ha_title_) {
+            lv_obj_set_pos(ha_title_, 17, 6);
+            lv_obj_set_width(ha_title_, 415);
+            lv_label_set_long_mode(ha_title_, LV_LABEL_LONG_DOT);
         }
+        ha_prev_ = MakeIconButton(card, MATERIAL_SYMBOLS_KEYBOARD_ARROW_LEFT, 48, 44, kPanelAltHex,
+                                  kTextHex, OnHaPanel, -1, SmallIconFont());
+        ha_next_ = MakeIconButton(card, MATERIAL_SYMBOLS_KEYBOARD_ARROW_RIGHT, 48, 44, kPanelAltHex,
+                                  kTextHex, OnHaPanel, 1, SmallIconFont());
+        ha_number_ = MakeLabel(card, "", BodyFont(), kTextHex);
+        if (ha_prev_)
+            lv_obj_set_pos(ha_prev_, 445, 10);
+        if (ha_number_)
+            lv_obj_set_pos(ha_number_, 511, 20);
+        if (ha_next_)
+            lv_obj_set_pos(ha_next_, 565, 10);
+        auto* refresh = MakeIconButton(card, MATERIAL_SYMBOLS_REFRESH, 40, 40, kPanelAltHex,
+                                       kAccentHex, OnHaRefresh);
+        if (refresh)
+            lv_obj_set_pos(refresh, 635, 12);
         ha_status_ = MakeLabel(card, "Загрузка…", BodyFont(), kMutedHex);
-        if (ha_status_ != nullptr) {
-            lv_obj_set_width(ha_status_, lv_pct(100));
-            lv_label_set_long_mode(ha_status_, LV_LABEL_LONG_WRAP);
+        if (ha_status_) {
+            lv_obj_set_pos(ha_status_, 17, 51);
+            lv_obj_set_width(ha_status_, 610);
+            lv_label_set_long_mode(ha_status_, LV_LABEL_LONG_DOT);
         }
         ha_rows_ = lv_obj_create(card);
-        if (ha_rows_ != nullptr) {
+        if (ha_rows_) {
             lv_obj_remove_style_all(ha_rows_);
-            lv_obj_set_width(ha_rows_, lv_pct(100));
-            lv_obj_set_flex_grow(ha_rows_, 1);
-            lv_obj_set_style_pad_all(ha_rows_, 0, 0);
-            lv_obj_set_style_pad_row(ha_rows_, 6, 0);
-            lv_obj_set_flex_flow(ha_rows_, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_pos(ha_rows_, 17, 79);
+            lv_obj_set_size(ha_rows_, 658, 322);
             lv_obj_set_scroll_dir(ha_rows_, LV_DIR_VER);
             lv_obj_set_scrollbar_mode(ha_rows_, LV_SCROLLBAR_MODE_OFF);
         }
     }
 
+    static void OnHaPanel(lv_event_t* event) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(event));
+        ha::ChangePanel(Action(event));
+        self->RefreshHaPageLocked();
+    }
     static void OnHaRefresh(lv_event_t* event) {
         (void)event;
         ha::RefreshAsync();
@@ -1552,14 +1581,25 @@ private:
             return;
         }
         std::string status;
-        auto entities = ha::GetCachedEntities(status);
-        std::string signature = ":" + status;
+        ha::Panel page;
+        auto entities = ha::GetCachedEntities(status, &page);
+        auto number = std::to_string(page.index + 1) + "/" + std::to_string(page.count);
+        std::string signature = number + ":" + page.title + ":" + status;
         for (const auto& entity : entities) {
-            signature += entity.entity_id + ":" + entity.name + "=" + entity.state + ";";
+            const auto& b = entity.box;
+            signature += entity.entity_id + ":" + entity.name + "=" + entity.state + ";" +
+                         std::to_string(b.x) + "," + std::to_string(b.y) + "," +
+                         std::to_string(b.w) + "," + std::to_string(b.h);
         }
         if (signature == ha_signature_) {
             return;
         }
+        if (ha_title_)
+            lv_label_set_text(ha_title_, page.title.c_str());
+        if (ha_number_)
+            lv_label_set_text(ha_number_, number.c_str());
+        for (auto* item : {ha_prev_, ha_number_, ha_next_})
+            SetWidgetVisible(item, page.count > 1);
         ha_signature_ = signature;
         ha_entities_ = std::move(entities);
         lv_obj_clean(ha_rows_);
@@ -1576,29 +1616,36 @@ private:
                 break;
             }
             lv_obj_remove_style_all(row);
-            lv_obj_set_width(row, lv_pct(100));
-            lv_obj_set_height(row, 52);
+            // Keep these metrics in sync with the web editor (658 x 322 viewport).
+            const auto& box = entity.box;
+            int width = box.w * 166 - 6, height = box.h * 66 - 8;
+            const bool stacked = box.w == 1 || box.h > 1;
+            lv_obj_set_pos(row, box.x * 166, box.y * 66);
+            lv_obj_set_size(row, width, height);
             lv_obj_set_style_radius(row, 12, 0);
             lv_obj_set_style_bg_color(row, PanelAltColor(), 0);
             lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-            lv_obj_set_style_pad_all(row, 12, 0);
-            lv_obj_set_style_pad_column(row, 10, 0);
-            lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-            lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
-                                  LV_FLEX_ALIGN_CENTER);
             lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
             auto* name = MakeLabel(row, entity.name.c_str(), BodyFont(), kTextHex);
-            if (name != nullptr) {
-                lv_obj_set_flex_grow(name, 1);
-                lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-            }
             const bool on =
                 entity.state == "on" || entity.state == "home" || entity.state == "playing";
-            auto* state =
-                MakeLabel(row, entity.state.c_str(), BodyFont(), on ? kAccentHex : kMutedHex);
-            if (state != nullptr) {
-                lv_label_set_long_mode(state, LV_LABEL_LONG_DOT);
+            auto* value =
+                MakeLabel(row, entity.button && entity.can_toggle ? "Нажать" : entity.state.c_str(),
+                          box.h > 1 ? TitleFont() : BodyFont(),
+                          on || (entity.button && entity.can_toggle) ? kAccentHex : kTextHex);
+            const int inner = width - 24;
+            if (name && value) {
+                lv_obj_set_width(name, stacked ? inner : inner * 2 / 3 - 6);
+                lv_obj_set_width(value, stacked ? inner : inner / 3);
+                lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+                lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
+                lv_obj_align(name, LV_ALIGN_LEFT_MID, 12, stacked ? (box.h > 1 ? -22 : -12) : 0);
+                lv_obj_align(value, stacked ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID,
+                             stacked ? 12 : -12, stacked ? (box.h > 1 ? 13 : 12) : 0);
+                lv_obj_set_style_text_align(value,
+                                            stacked ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT, 0);
             }
+            lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
             if (entity.can_toggle) {
                 lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
                 lv_obj_set_user_data(row, reinterpret_cast<void*>(index + 1));

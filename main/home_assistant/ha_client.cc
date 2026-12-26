@@ -25,6 +25,7 @@ constexpr int kCards = 20;
 std::string message;
 unsigned revision = 0;
 bool busy = false;
+Panel current;
 
 bool ValidId(const std::string& id) {
     const auto dot = id.find('.');
@@ -35,6 +36,10 @@ bool ValidId(const std::string& id) {
 
 std::mutex cache_mutex;
 std::vector<Entity> cache;
+
+bool IsButton(const std::string& id) {
+    return id.rfind("button.", 0) == 0 || id.rfind("input_button.", 0) == 0;
+}
 
 bool IsToggleable(const std::string& entity_id) {
     static const char* kDomains[] = {"light.", "switch.", "input_boolean.", "fan."};
@@ -107,21 +112,57 @@ bool Request(const std::string& path, const std::string& body, std::string* resp
     return true;
 }
 
+// Legacy dashboards are a stack of full-width rows.
+bool ReadBox(const cJSON* card, int index, Box& box) {
+    auto* value = cJSON_GetObjectItemCaseSensitive(card, "box");
+    if (!value) {
+        box = {0, index, 4, 1};
+        return true;
+    }
+    if (!cJSON_IsArray(value) || cJSON_GetArraySize(value) != 4)
+        return false;
+    int* fields[] = {&box.x, &box.y, &box.w, &box.h};
+    for (int i = 0; i < 4; ++i) {
+        auto* number = cJSON_GetArrayItem(value, i);
+        if (!cJSON_IsNumber(number) || number->valuedouble != number->valueint ||
+            number->valueint < 0 || number->valueint > 20)
+            return false;
+        *fields[i] = number->valueint;
+    }
+    return box.w >= 1 && box.h >= 1 && box.h <= 5 && box.x + box.w <= 4 && box.y + box.h <= 20;
+}
 }  // namespace
 
-bool ValidateDashboard(const cJSON* cards, std::string& error) {
+static bool ValidateCards(const cJSON* cards, std::string& error, bool legacy) {
     error = "Проверьте список карточек HA (до 20 без повторов)";
     if (!cJSON_IsArray(cards) || cJSON_GetArraySize(cards) > kCards)
         return false;
+    bool occupied[20][4] = {};
     std::vector<std::string> ids;
     const cJSON* card;
     cJSON_ArrayForEach (card, cards) {
         auto id = cJSON_GetObjectItemCaseSensitive(card, "id");
         auto name = cJSON_GetObjectItemCaseSensitive(card, "name");
-        if (!cJSON_IsObject(card) || cJSON_GetArraySize(card) != 2 || !cJSON_IsString(id) ||
-            !cJSON_IsString(name) || !ValidId(id->valuestring) ||
+        if (!cJSON_IsObject(card) ||
+            cJSON_GetArraySize(card) != (cJSON_GetObjectItemCaseSensitive(card, "box") ? 3 : 2) ||
+            !cJSON_IsString(id) || !cJSON_IsString(name) || !ValidId(id->valuestring) ||
             std::find(ids.begin(), ids.end(), id->valuestring) != ids.end())
             return false;
+        Box box;
+        if (!ReadBox(card, ids.size(), box) ||
+            (!legacy && (!cJSON_GetObjectItemCaseSensitive(card, "box") || box.y + box.h > 5))) {
+            error = "Некорректная позиция или размер плитки";
+            return false;
+        }
+        for (int y = box.y; y < box.y + box.h; ++y) {
+            for (int x = box.x; x < box.x + box.w; ++x) {
+                if (occupied[y][x]) {
+                    error = "Плитки перекрываются";
+                    return false;
+                }
+                occupied[y][x] = true;
+            }
+        }
         std::string title = name->valuestring;
         if (title.size() > 96 ||
             std::any_of(title.begin(), title.end(), [](unsigned char c) { return c < 32; })) {
@@ -131,6 +172,30 @@ bool ValidateDashboard(const cJSON* cards, std::string& error) {
         ids.emplace_back(id->valuestring);
     }
     error.clear();
+    return true;
+}
+
+bool ValidateDashboard(const cJSON* layout, std::string& error) {
+    if (cJSON_IsArray(layout))
+        return ValidateCards(layout, error, true);
+    auto* pages = cJSON_GetObjectItemCaseSensitive(layout, "pages");
+    error = "Нужно от 1 до 8 панелей";
+    if (!cJSON_IsObject(layout) || cJSON_GetArraySize(layout) != 1 || !cJSON_IsArray(pages) ||
+        !pages->child || cJSON_GetArraySize(pages) > 8)
+        return false;
+    const cJSON* page;
+    cJSON_ArrayForEach (page, pages) {
+        auto* title = cJSON_GetObjectItemCaseSensitive(page, "title");
+        error = "Укажите название панели (до 48 байт)";
+        if (!cJSON_IsObject(page) || cJSON_GetArraySize(page) != 2 || !cJSON_IsString(title))
+            return false;
+        std::string name = title->valuestring;
+        if (name.find_first_not_of(' ') == std::string::npos || name.size() > 48 ||
+            std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 32; }))
+            return false;
+        if (!ValidateCards(cJSON_GetObjectItemCaseSensitive(page, "cards"), error, false))
+            return false;
+    }
     return true;
 }
 
@@ -174,35 +239,48 @@ constexpr char kFields[] =
     "{{ [e, (state_attr(e,'friendly_name') or e)|string|truncate(80,true), "
     "states(e)|truncate(48,true)] | to_json }}{% if not loop.last %},{% endif %}{% endfor %}]";
 
-bool Update(const std::string& toggle, std::vector<Entity>& result, std::string& error) {
-    CJsonUniquePtr cards(cJSON_Parse(panel::PanelStorage::GetInstance().GetHaDashboard().c_str()));
-    if (!ValidateDashboard(cards.get(), error))
+bool Update(Panel& panelInfo, const std::string& toggle, std::vector<Entity>& result,
+            std::string& error) {
+    CJsonUniquePtr layout(cJSON_Parse(panel::PanelStorage::GetInstance().GetHaDashboard().c_str()));
+    if (!ValidateDashboard(layout.get(), error))
         return false;
+    auto* cards = layout.get();
+    if (auto* pages = cJSON_GetObjectItemCaseSensitive(layout.get(), "pages")) {
+        panelInfo.count = cJSON_GetArraySize(pages);
+        if (panelInfo.index >= panelInfo.count)
+            panelInfo.index = 0;
+        auto* page = cJSON_GetArrayItem(pages, panelInfo.index);
+        panelInfo.title = cJSON_GetObjectItemCaseSensitive(page, "title")->valuestring;
+        cards = cJSON_GetObjectItemCaseSensitive(page, "cards");
+    } else
+        panelInfo = Panel{};
+
     if (!cards->child)
         return true;
     std::string ids;
     const cJSON* card;
     bool allowed = false;
-    cJSON_ArrayForEach (card, cards.get()) {
+    cJSON_ArrayForEach (card, cards) {
         std::string id = cJSON_GetObjectItemCaseSensitive(card, "id")->valuestring;
         if (!ids.empty())
             ids += ",";
         ids += "'" + id + "'";
-        allowed |= toggle == id && IsToggleable(id);
+        allowed |= toggle == id && (IsToggleable(id) || IsButton(id));
     }
     if (!toggle.empty()) {
         if (!allowed) {
             error = "Карточка изменилась";
             return false;
         }
-        if (!Request("/api/services/" + toggle.substr(0, toggle.find('.')) + "/toggle",
+        if (!Request("/api/services/" + toggle.substr(0, toggle.find('.')) +
+                         (IsButton(toggle) ? "/press" : "/toggle"),
                      "{\"entity_id\":\"" + toggle + "\"}", nullptr, &error))
             return false;
     }
     auto rows = Render("[{% for e in [" + ids + "] %}" + kFields, kCards, error);
     if (!rows)
         return false;
-    if (cJSON_GetArraySize(rows.get()) != cJSON_GetArraySize(cards.get())) {
+    if (cJSON_GetArraySize(rows.get()) != cJSON_GetArraySize(cards)) {
         error = "Неполный ответ HA";
         return false;
     }
@@ -220,6 +298,11 @@ bool Update(const std::string& toggle, std::vector<Entity>& result, std::string&
         std::string state = cJSON_GetArrayItem(row, 2)->valuestring;
         result.push_back(
             {id, name, state, IsToggleable(id) && state != "unavailable" && state != "unknown"});
+        auto& item = result.back();
+        item.button = IsButton(id);
+        if (item.button)
+            item.can_toggle = state != "unavailable";
+        ReadBox(card, result.size() - 1, item.box);
         card = card->next;
     }
     return true;
@@ -227,6 +310,7 @@ bool Update(const std::string& toggle, std::vector<Entity>& result, std::string&
 
 struct Job {
     unsigned version;
+    Panel panel;
     std::string toggle;
 };
 void Worker(void* arg) {
@@ -235,14 +319,16 @@ void Worker(void* arg) {
         for (;;) {
             std::vector<Entity> entities;
             std::string error;
-            bool ok = Update(job->toggle, entities, error);
+            bool ok = Update(job->panel, job->toggle, entities, error);
             std::lock_guard<std::mutex> lock(cache_mutex);
             if (revision != job->version) {
                 // A save raced the request. Read the latest dashboard, never replay a toggle.
                 job->version = revision;
+                job->panel = current;
                 job->toggle.clear();
                 continue;
             }
+            current = job->panel;
             busy = false;
             if (ok)
                 cache = std::move(entities);
@@ -264,6 +350,7 @@ CJsonUniquePtr Catalog(int offset, std::string& error) {
 void Invalidate() {
     std::lock_guard<std::mutex> lock(cache_mutex);
     ++revision;
+    current = Panel{};
     cache.clear();
     message.clear();
 }
@@ -273,7 +360,7 @@ void RefreshAsync(const std::string& toggle_id) {
     if (busy)
         return;
     busy = true;
-    auto job = new Job{revision, toggle_id};
+    auto job = new Job{revision, current, toggle_id};
     if (xTaskCreate(Worker, "ha_update", 8192, job, 2, nullptr) != pdPASS) {
         delete job;
         busy = false;
@@ -281,8 +368,24 @@ void RefreshAsync(const std::string& toggle_id) {
     }
 }
 
-std::vector<Entity> GetCachedEntities(std::string& status) {
+void ChangePanel(int delta) {
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        if (current.count < 2)
+            return;
+        current.index = (current.index + delta + current.count) % current.count;
+        current.title = "...";
+        ++revision;
+        cache.clear();
+        message.clear();
+    }
+    RefreshAsync();
+}
+
+std::vector<Entity> GetCachedEntities(std::string& status, Panel* page) {
     std::lock_guard<std::mutex> lock(cache_mutex);
+    if (page)
+        *page = current;
     status = busy && cache.empty() ? "Загрузка…" : message;
     return cache;
 }

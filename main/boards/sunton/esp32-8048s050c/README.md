@@ -297,3 +297,12 @@ cycling full-screen white, red, blue, and green fields; UART showed normal boot
 and LCD initialization. The panel's built-in demo mode engages at low pixel
 clock. Moving the pixel clock to 16 MHz from `LCD_CLK_SRC_PLL240M` restored the
 diagnostic UI after flashing and resetting, with the speaker connected.
+
+## Cyrillic glyph coverage
+
+The Sunton 16 and 30 px labels use a fallback for Cyrillic letters missing
+from the upstream basic subset. `sun_extra_16.c` and `sun_extra_30.c` use
+Noto Sans Regular from `@fontsource/noto-sans` 6.0.0 (Cyrillic, weight 400),
+licensed under [SIL OFL 1.1](NotoSans-OFL.txt). Decompress the WOFF2 to
+`NotoSans.ttf`, run the command in each file header with lv_font_conv 1.5.3
+and apply clang-format. Keep the original managed font files unchanged.

@@ -765,6 +765,28 @@ esp_err_t HandleHaCatalog(httpd_req_t* req) {
     return SendJson(req, rows.get());
 }
 
+esp_err_t HandleHaPreview(httpd_req_t* req) {
+    std::string status;
+    if (!PanelStorage::GetInstance().GetModules().home_assistant)
+        return SendError(req, "400 Bad Request", "Модуль HA выключен");
+    if (req->method == HTTP_POST)
+        ha::RefreshAsync();
+    auto entities = ha::GetCachedEntities(status);
+    CJsonUniquePtr root(cJSON_CreateArray());
+    if (!root)
+        return SendError(req, "500 Internal Server Error", "Недостаточно памяти");
+    for (const auto& entity : entities) {
+        auto* item = cJSON_CreateObject();
+        if (!item)
+            return SendError(req, "500 Internal Server Error", "Недостаточно памяти");
+        cJSON_AddItemToArray(root.get(), item);
+        cJSON_AddStringToObject(item, "id", entity.entity_id.c_str());
+        cJSON_AddStringToObject(item, "name", entity.name.c_str());
+        cJSON_AddStringToObject(item, "state", entity.state.c_str());
+    }
+    return SendJson(req, root.get());
+}
+
 esp_err_t HandleHaDashboard(httpd_req_t* req) {
     auto& storage = PanelStorage::GetInstance();
     std::string error;
@@ -1514,6 +1536,8 @@ const HandlerEntry kHandlers[] = {
     {"/api/v1/home-assistant", HTTP_PUT, Guarded<HandlePutHa>},
     {"/api/v1/home-assistant/test", HTTP_POST, Guarded<HandleTestHa>},
     {"/api/v1/home-assistant/entities", HTTP_POST, Guarded<HandleHaCatalog>},
+    {"/api/v1/home-assistant/preview", HTTP_POST, Guarded<HandleHaPreview>},
+    {"/api/v1/home-assistant/preview", HTTP_GET, HandleHaPreview},
     {"/api/v1/home-assistant/dashboard", HTTP_GET, HandleHaDashboard},
     {"/api/v1/home-assistant/dashboard", HTTP_PUT, Guarded<HandleHaDashboard>},
     {"/api/v1/radio", HTTP_GET, HandleGetRadio},
