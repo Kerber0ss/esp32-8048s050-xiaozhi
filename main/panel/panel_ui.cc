@@ -218,10 +218,11 @@ button.btn:disabled{opacity:.5;cursor:default}
       <label style="flex-direction:row;align-items:center"><input id="radio-favorite" type="checkbox"> В избранном</label>
       <button id="radio-save" class="btn">Сохранить</button>
       <button id="radio-cancel" class="btn secondary" hidden>Отмена</button>
-      <button id="radio-check" class="btn secondary">Проверить URL</button>
+      <button id="radio-check" class="btn secondary">Подобрать качество</button>
     </div>
     <p class="hint" id="radio-check-result"></p>
-    <p class="hint">Воспроизведение станций появится в этапе 6. Ссылки должны быть публичными http(s) URL.</p>
+    <label>Качество потока<select id="radio-quality" disabled><option>Введите URL или найдите станцию</option></select></label>
+    <p class="hint">До 128 кбит/с • MP3 и AAC+. При слабом Wi-Fi выберите 32 или 64 кбит/с. Для поиска других вариантов укажите название и нажмите «Подобрать качество».</p>
   </div>
 </section>
 
@@ -791,7 +792,7 @@ function renderStations() {
     name.textContent = station.name;
     const url = document.createElement('div');
     url.className = 'url';
-    url.textContent = station.url;
+    url.textContent = qualityLabel(station) + " · " + station.url;
     info.append(name, url);
     const edit = document.createElement('button');
     edit.className = 'btn secondary';
@@ -822,7 +823,39 @@ async function loadStations() {
   }
 }
 
+function qualityLabel(s) {
+  return s.bitrate ? s.bitrate + ' кбит/с · ' + s.codec : 'Качество не проверено';
+}
+function stationKey(name) {
+  return name.toLowerCase().replace(/([ (–_-]+)(hd|[0-9]+ *(kbps|kbit|кбит\/с))\)?$/i, '').trim();
+}
+function fillQuality(select, variants, current) {
+  select.textContent = '';
+  for (const s of variants) {
+    if (s.bitrate > 0 && s.bitrate <= 128 && !Array.from(select.options).some(o => o.value === s.url)) {
+      select.add(new Option(qualityLabel(s), s.url));
+    }
+  }
+  if (!select.options.length) select.add(new Option('Нет проверенных потоков', ''));
+  select.disabled = select.options.length < 2;
+  if (Array.from(select.options).some(o => o.value === current)) select.value = current;
+}
+const quality = $('radio-quality');
+let qualityRequest = 0;
+function clearQuality() {
+  ++qualityRequest;
+  fillQuality(quality, [], '');
+  $('radio-check-result').textContent = '';
+}
+quality.addEventListener('change', () => {
+  $('radio-url').value = quality.value;
+  $('radio-check-result').textContent = '';
+});
+$('radio-url').addEventListener('input', clearQuality);
+$('radio-name').addEventListener('input', clearQuality);
+
 function resetRadioForm() {
+  clearQuality();
   editingId = null;
   $('radio-form-title').textContent = 'Добавить станцию';
   $('radio-name').value = '';
@@ -832,13 +865,16 @@ function resetRadioForm() {
 }
 
 function startEdit(station) {
+  clearQuality();
   editingId = station.id;
+  fillQuality(quality, [station], station.url);
   $('radio-form-title').textContent = 'Изменить станцию';
   $('radio-name').value = station.name;
   $('radio-url').value = station.url;
   $('radio-favorite').checked = !!station.favorite;
   $('radio-cancel').hidden = false;
   $('radio-name').focus();
+  if (isRoks(station.url)) findQuality();
 }
 
 $('radio-cancel').addEventListener('click', resetRadioForm);
@@ -861,18 +897,40 @@ $('radio-save').addEventListener('click', async () => {
     loadStations();
   } catch (e) { showToast(e.message, true); }
 });
-$('radio-check').addEventListener('click', async () => {
-  const btn = $('radio-check');
-  btn.disabled = true;
-  $('radio-check-result').textContent = 'Проверка URL…';
+function isRoks(url) {
+  return /^https?:\/\/online\.radioroks\.ua\/RadioROKS(_HD|_Live)?([?#]|$)/i.test(url);
+}
+async function findQuality() {
+  const request = ++qualityRequest;
+  const url = $('radio-url').value.trim();
+  const name = $('radio-name').value.trim();
+  const query = isRoks(url) ? 'Radio ROKS' : stationKey(name);
+  const note = $('radio-check-result');
+  note.textContent = 'Проверяю варианты…';
+  const variants = [];
+  let message = '';
   try {
-    const r = await api('POST', '/api/v1/radio/check', { url: $('radio-url').value.trim() });
-    $('radio-check-result').textContent = r.ok
-      ? ('Доступно: HTTP ' + r.status + (r.content_type ? ', ' + r.content_type : ''))
-      : ('Недоступно: ' + r.message);
-  } catch (e) {
-    $('radio-check-result').textContent = 'Ошибка: ' + e.message;
-  } finally { btn.disabled = false; }
+    if (url && !isRoks(url)) {
+      const check = await api('POST', '/api/v1/radio/check', { url });
+      if (check.ok) variants.push({ ...check, url });
+      else message = check.message;
+    }
+    if (request !== qualityRequest) return;
+    if (query) {
+      const data = await api('POST', '/api/v1/radio/search', { query, limit: 10 });
+      variants.push(...data.stations.filter(s => stationKey(s.name) === stationKey(query)));
+    }
+  } catch (e) { message = message || e.message; }
+  if (request !== qualityRequest) return;
+  fillQuality(quality, variants, url);
+  if (quality.value) {
+    $('radio-url').value = quality.value;
+    note.textContent = quality.value !== url ? 'Подобран другой поток. Проверьте адрес перед сохранением.' : '';
+  } else note.textContent = message || 'Нет подходящих потоков. Уточните название или URL.';
+}
+$('radio-check').addEventListener('click', findQuality);
+$('radio-url').addEventListener('change', () => {
+  if (isRoks($('radio-url').value.trim())) findQuality();
 });
 
 async function updateStation(id, patch) {
@@ -901,12 +959,23 @@ async function searchStations() {
   $('radio-search-status').textContent = 'Поиск…';
   list.textContent = '';
   try {
-    const data = await api('POST', '/api/v1/radio/search', { query });
+    const data = await api('POST', '/api/v1/radio/search', { query, limit: 10 });
     const found = data.stations || [];
     $('radio-search-status').textContent = found.length
       ? 'Выберите станцию: «Слушать» запускает сразу, «Сохранить» добавляет в список.'
       : 'Ничего не найдено.';
-    for (const station of found) {
+    const groups = new Map();
+    for (const s of found) {
+      const key = stationKey(s.name);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(s);
+    }
+    for (const variants of groups.values()) {
+      let station = variants[0];
+      let saved = variants.find(s => s.saved);
+      const select = document.createElement('select');
+      select.setAttribute('aria-label', 'Качество ' + station.name);
+      fillQuality(select, variants, station.url);
       const row = document.createElement('div');
       row.className = 'station';
       const info = document.createElement('div');
@@ -928,17 +997,34 @@ async function searchStations() {
       save.disabled = !!station.saved;
       save.addEventListener('click', async () => {
         save.disabled = true;
+        select.disabled = true;
         try {
-          await api('POST', '/api/v1/radio/stations', { name: station.name, url: station.url });
+          const body = { name: station.name, url: station.url };
+          if (saved) body.id = saved.id;
+          const result = await api(saved ? 'PUT' : 'POST', '/api/v1/radio/stations', body);
+          if (saved) {
+            saved.saved = false;
+          }
+          saved = station;
+          station.id = result.station.id;
+          station.saved = true;
           save.textContent = 'Сохранена';
-          $('radio-search-status').textContent = 'Станция добавлена в список.';
+          $('radio-search-status').textContent = 'Качество сохранено.';
+          if (body.id) await searchStations();
           loadStations();
         } catch (e) {
           showToast(e.message, true);
           save.disabled = false;
-        }
+        } finally { select.disabled = select.options.length < 2; }
       });
-      row.append(info, play, save);
+      select.addEventListener('change', () => {
+        station = variants.find(s => s.url === select.value);
+        name.textContent = station.name;
+        detail.textContent = (station.detail ? station.detail + ' — ' : '') + station.url;
+        save.disabled = !!station.saved;
+        save.textContent = station.saved ? 'Сохранена' : saved ? 'Сменить качество' : 'Сохранить';
+      });
+      row.append(info, select, play, save);
       list.appendChild(row);
     }
   } catch (e) {

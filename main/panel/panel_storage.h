@@ -14,6 +14,8 @@ struct RadioStation {
     std::string name;
     std::string url;
     bool favorite = false;
+    int bitrate = 0;  // nominal kbit/s, zero for unverified legacy entries
+    bool aac = false;
 };
 
 struct HomeAssistantConfig {

@@ -12,6 +12,7 @@
 #include "panel/panel_storage.h"
 #include "panel/panel_validation.h"
 #include "radio/radio_player.h"
+#include "radio/stop_command.h"
 #include "settings.h"
 #include "system_info.h"
 #include "text_glyph_payload.h"
@@ -136,10 +137,11 @@ void Application::Initialize() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
     });
     // The speaker belongs to the conversation: a wake word, a tap or a network
-    // prompt takes it away from the radio.
+    // prompt takes it away from the radio. Pause instead of stop so a cancelled
+    // voice turn or an ordinary question puts the same station back on.
     state_machine_.AddStateChangeListener([](DeviceState old_state, DeviceState new_state) {
         if (old_state == kDeviceStateIdle && new_state != kDeviceStateIdle) {
-            radio::RadioPlayer::GetInstance().Stop();
+            radio::RadioPlayer::GetInstance().Pause();
         }
     });
 
@@ -166,10 +168,13 @@ void Application::Initialize() {
             stations.begin(), stations.end(),
             [&station](const panel::RadioStation& saved) { return saved.url == station.url; });
         if (existing != stations.end()) {
-            if (existing->name == station.name) {
+            if (existing->name == station.name && existing->bitrate == station.bitrate &&
+                existing->aac == station.aac) {
                 return;
             }
             existing->name = station.name;
+            existing->bitrate = station.bitrate;
+            existing->aac = station.aac;
         } else {
             if (stations.size() >= 32) {
                 ESP_LOGW(TAG, "Radio catalog is full; station not saved");
@@ -195,8 +200,9 @@ void Application::Initialize() {
         auto stations = storage.LoadStations();
         if (stations.empty()) {
             panel::RadioStation seed;
-            seed.name = "Radio ROKS HD";
-            seed.url = "http://online.radioroks.ua/RadioROKS_HD";
+            seed.name = "Radio ROKS";
+            seed.bitrate = 128;
+            seed.url = "http://online.radioroks.ua/RadioROKS";
             seed.id = storage.GenerateStationId(stations);
             stations.push_back(seed);
             std::string error;
@@ -374,6 +380,7 @@ void Application::Run() {
                             kTxBackoffBaseUs << std::min(tx_fail_streak_, 3), kTxBackoffMaxUs);
                         tx_backoff_until_us_ = now_us + backoff_us;
                         ++tx_fail_streak_;
+                        listening_guard_.SendFailed(esp_timer_get_time());
                         if (now_us - tx_backoff_log_time_us_ >= 1000000) {
                             tx_backoff_log_time_us_ = now_us;
                             ESP_LOGW(TAG, "UDP TX saturated; backing off %lld ms (streak %d)",
@@ -394,6 +401,7 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_VAD_CHANGE) {
             if (GetDeviceState() == kDeviceStateListening) {
+                listening_guard_.Activity(esp_timer_get_time());
                 auto led = Board::GetInstance().GetLed();
                 led->OnStateChanged();
             }
@@ -410,6 +418,14 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_CLOCK_TICK) {
             clock_ticks_++;
+            if (GetDeviceState() == kDeviceStateListening &&
+                listening_mode_ == kListeningModeAutoStop && !pending_listening_start_) {
+                const auto now = esp_timer_get_time();
+                if (audio_service_.IsVoiceDetected())
+                    listening_guard_.Activity(now);
+                if (const char* reason = listening_guard_.Timeout(now))
+                    EndVoiceTurn(reason);
+            }
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
 
@@ -833,6 +849,11 @@ void Application::InitializeProtocol() {
             }
             if (strcmp(state->valuestring, "start") == 0) {
                 Schedule([this]() {
+                    // A late TTS start from a closed session must not reclaim the speaker.
+                    if (GetDeviceState() == kDeviceStateIdle &&
+                        (!protocol_ || !protocol_->IsAudioChannelOpened())) {
+                        return;
+                    }
                     aborted_ = false;
                     SetDeviceState(kDeviceStateSpeaking);
                 });
@@ -871,8 +892,22 @@ void Application::InitializeProtocol() {
                     glyphs.clear();
                 }
                 ESP_LOGI(TAG, ">> %s", text->valuestring);
-                Schedule([display, message = std::string(text->valuestring),
+                Schedule([this, display, message = std::string(text->valuestring),
                           glyphs = std::move(glyphs), bpp]() {
+                    if (GetDeviceState() == kDeviceStateListening ||
+                        GetDeviceState() == kDeviceStateSpeaking) {
+                        listening_guard_.Activity(esp_timer_get_time());
+                        if (radio::IsStopCommand(message, interrupted_radio_)) {
+                            radio_stop_received_ = true;
+                            radio::RadioPlayer::GetInstance().Stop();
+                            EndVoiceTurn("radio stop");
+                            return;
+                        }
+                        if (interrupted_radio_ && radio::IsCancelCommand(message)) {
+                            EndVoiceTurn("radio cancel");
+                            return;
+                        }
+                    }
                     display->AddTextGlyphs(glyphs, bpp);
                     display->SetChatMessage("user", message.c_str());
                 });
@@ -1125,6 +1160,7 @@ void Application::HandleWakeWordDetectedEvent() {
     }
 
     if (state == kDeviceStateIdle) {
+        interrupted_radio_ = radio::RadioPlayer::GetInstance().IsActive();
         BeginWakeWordInvoke(wake_word);
     } else if (state == kDeviceStateNotifying) {
         StopNotification();
@@ -1136,11 +1172,13 @@ void Application::HandleWakeWordDetectedEvent() {
             ;
 
         if (state == kDeviceStateListening) {
-            protocol_->SendStartListening(GetDefaultListeningMode());
-            audio_service_.ResetDecoder();
+            // Restart capture even when no state transition occurs. Drop queued
+            // speech and the previous turn's backoff before accepting the retry.
+            pending_listening_start_ = false;
+            audio_service_.EnableVoiceProcessing(false);
+            StartListeningAudio();
             audio_service_.PlaySound(Lang::Sounds::OGG_POPUP);
-            // Re-enable wake word detection as it was stopped by the detection itself
-            audio_service_.EnableWakeWordDetection(true);
+
         } else {
             // Play popup sound and start listening again
             play_popup_on_listening_ = true;
@@ -1216,6 +1254,12 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
 void Application::HandleStateChangedEvent() {
     DeviceState new_state = state_machine_.GetState();
     clock_ticks_ = 0;
+    if (new_state == kDeviceStateIdle)
+        interrupted_radio_ = false;
+    if (new_state == kDeviceStateConnecting || new_state == kDeviceStateListening) {
+        radio_stop_received_ = false;
+        listening_guard_.Start(esp_timer_get_time());
+    }
     // Any state change invalidates a pending deferred listening start;
     // the Listening case below re-arms it when needed.
     pending_listening_start_ = false;
@@ -1242,6 +1286,8 @@ void Application::HandleStateChangedEvent() {
             }
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
+            // A voice turn that interrupted the radio is over: put it back.
+            radio::RadioPlayer::GetInstance().Resume();
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
@@ -1367,9 +1413,12 @@ void Application::StartListeningAudio() {
         return;
     }
 
-    // Send the start listening command
+    listening_guard_.Start(esp_timer_get_time());
+    // A previous turn may have ended while the uplink was backing off.
+    tx_backoff_until_us_ = 0;
+    tx_fail_streak_ = 0;
     protocol_->SendStartListening(listening_mode_);
-    audio_service_.EnableVoiceProcessing(true);
+    audio_service_.EnableVoiceProcessing(true, listening_mode_ == kListeningModeAutoStop);
 
     ConfigureWakeWordForListening();
 
@@ -1462,6 +1511,48 @@ void Application::Schedule(std::function<void()>&& callback) {
         main_tasks_.push_back(std::move(callback));
     }
     xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
+}
+
+void Application::StopRadioTurn() {
+    Schedule([this]() {
+        radio_stop_received_ = true;
+        radio::RadioPlayer::GetInstance().Stop();
+        if (GetDeviceState() == kDeviceStateListening || GetDeviceState() == kDeviceStateSpeaking) {
+            EndVoiceTurn("radio stop");
+        }
+    });
+}
+
+void Application::EndVoiceTurn(const char* reason) {
+    ESP_LOGI(TAG, "Ending voice turn: %s", reason);
+    pending_listening_start_ = false;
+    play_popup_on_listening_ = false;
+    SetDeviceState(kDeviceStateIdle);
+    audio_service_.EnableVoiceProcessing(false);
+    audio_service_.ResetDecoder();
+    // An unhealthy transport may report IsAudioChannelOpened() == false
+    // while still owning a socket and its probe timer.
+    if (protocol_)
+        protocol_->CloseAudioChannel();
+}
+
+bool Application::PrepareRadioPlayback() {
+    const auto state = GetDeviceState();
+    if (state != kDeviceStateIdle && state != kDeviceStateListening &&
+        state != kDeviceStateSpeaking) {
+        return false;
+    }
+    if (!SetDeviceState(kDeviceStateIdle)) {
+        return false;
+    }
+    audio_service_.ResetDecoder();
+    if (protocol_ && protocol_->IsAudioChannelOpened()) {
+        if (state == kDeviceStateSpeaking) {
+            AbortSpeaking(kAbortReasonNone);
+        }
+        protocol_->CloseAudioChannel();
+    }
+    return true;
 }
 
 void Application::AbortSpeaking(AbortReason reason) {

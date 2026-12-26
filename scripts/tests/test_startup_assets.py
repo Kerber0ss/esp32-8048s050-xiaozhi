@@ -57,6 +57,8 @@ class StartupAssetsTests(unittest.TestCase):
             struct RadioStation {
                 std::string id, name, url;
                 bool favorite = false;
+                int bitrate = 0;
+                bool aac = false;
             };
             class PanelStorage {
             public:
@@ -82,6 +84,9 @@ class StartupAssetsTests(unittest.TestCase):
                 }
                 template <class T>
                 void SetOnStarted(T) {}
+                void Pause() {}
+                bool Resume() { return false; }
+                bool IsActive() { return false; }
                 void Stop() {}
             };
             }  // namespace radio

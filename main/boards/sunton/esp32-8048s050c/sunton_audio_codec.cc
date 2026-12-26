@@ -155,7 +155,7 @@ SuntonAudioCodec::~SuntonAudioCodec() {
 }
 
 int SuntonAudioCodec::Read(int16_t* dest, int samples) {
-    std::lock_guard<std::mutex> lock(data_if_mutex_);
+    std::lock_guard<std::mutex> lock(read_mutex_);
     if (rx_handle_ == nullptr || samples <= 0) {
         return 0;
     }
@@ -189,7 +189,7 @@ int SuntonAudioCodec::Read(int16_t* dest, int samples) {
 }
 
 int SuntonAudioCodec::Write(const int16_t* data, int samples) {
-    std::lock_guard<std::mutex> lock(data_if_mutex_);
+    std::lock_guard<std::mutex> lock(write_mutex_);
     if (tx_handle_ == nullptr || samples <= 0) {
         return 0;
     }

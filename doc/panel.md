@@ -33,7 +33,7 @@ HTTP-сервер на порту 80 запускается из `Application::H
 | `DELETE /api/v1/radio/stations?id=<id>` | Удалить станцию |
 | `GET /api/v1/radio/export` | Экспорт `{version:1, stations:[...]}` |
 | `POST /api/v1/radio/import` | Атомарная замена списка из `{stations:[...]}` после полной проверки |
-| `POST /api/v1/radio/check` | Проверить доступность потока по `url` (GET, до 3 редиректов с повторной проверкой адреса) |
+| `POST /api/v1/radio/check` | Проверить качество по `url` (ответ `ok`, `message`, при успехе `bitrate`, `codec`) |
 | `GET /api/v1/weather` | `source`, `city`, `country`, `has_key`, `has_location`, `status`, `updated_at` и `forecast` (`valid`, `temperature`, `minimum`, `maximum`, `code`, `description`, `error`); ключ не возвращается |
 | `PUT /api/v1/weather` | Сохранить `source` (`open-meteo`, `met-no`, `yandex`), `city` и/или `key`; пустой ключ или город очищает значение |
 | `POST /api/v1/weather/search` | Геопоиск по `query`; ответ `cities: [{id, name, country, region, label}]` |
@@ -45,7 +45,7 @@ HTTP-сервер на порту 80 запускается из `Application::H
 | `GET /api/v1/radio/playback` | `state` (`stopped`/`connecting`/`playing`/`error`), `station_id`, `name`, `url`, `error`, `played_ms` |
 | `POST /api/v1/radio/play` | Запустить станцию по `id` из каталога; ответ — состояние воспроизведения, `409` если уже играет другая станция |
 | `POST /api/v1/radio/stop` | Остановить воспроизведение |
-| `POST /api/v1/radio/search` | Поиск станции по `query`: локальный каталог, затем Radio Browser (`stations: [{id, name, url, saved, detail}]`) |
+| `POST /api/v1/radio/search` | Поиск станции по `query`: локальный каталог, затем Radio Browser (`stations: [{id, name, url, saved, detail, bitrate, codec}]`) |
 | `GET /api/v1/avatar` | `supported`, `stored`, `width`, `height`, `bytes`: есть ли раздел `avatar_data` в разметке и сохранён ли свой аватар |
 | `POST /api/v1/avatar` | Тело — ровно 204 800 байт RGB565 (320×320, little-endian), `Content-Type: application/octet-stream`; ответ содержит `restart_required` |
 | `DELETE /api/v1/avatar` | Стереть свой аватар и вернуть встроенный; ответ содержит `restart_required` |
@@ -89,14 +89,19 @@ curl -H 'X-Panel-Request: 1' -H 'Content-Type: application/json' \
 (`self.radio.search` → `self.radio.play`). `main/radio/radio_player.cc`:
 
 - Открывает поток по HTTP(S), до 3 редиректов, затем один уровень плейлиста
-  `.m3u`/`.pls`. Декодирует MP3 (`esp_mp3_dec` из `esp_audio_codec`), сводит
+  `.m3u`/`.pls`. Размер начального буфера зависит от битрейта. Потоковый декодер
+  `esp_audio_simple_dec` собирает кадры MP3 или AAC из фрагментов HTTP. Плеер сводит
   стерео в моно, ресемплирует линейной интерполяцией в частоту кодека
   (24 кГц) и пишет в динамик через `AudioCodec::WritePlayback`.
-- Играет в отдельной задаче; при уходе из `kDeviceStateIdle` (wake word,
-  касание, уведомление) `Application` сразу останавливает плеер — динамик
-  принадлежит разговору. Сессия ограничена 30 минутами.
-- Первая загрузка кладёт одну станцию `Radio ROKS HD`
-  (`http://online.radioroks.ua/RadioROKS_HD`) — флаг `modules/seeded`
+- Поиск сам по себе оставляет разговор открытым. При `self.radio.play`
+  или запуске из веб-панели плеер подключается в фоновой задаче даже во
+  время разговора. После первого декодированного блока `Application` переходит
+  в ожидание, очищает очередь речи и закрывает голосовой канал. При ошибке
+  подключения разговор продолжается.
+- Новый разговор по ключевому слову или касанию и уведомления останавливают
+  радио. Сессия ограничена 30 минутами.
+- Первая загрузка кладёт одну станцию `Radio ROKS`
+  (`http://online.radioroks.ua/RadioROKS`) — флаг `modules/seeded`
   ставится один раз, удаление станции в панели её не возвращает.
 - Поиск: сначала локальный каталог, затем Radio Browser
   (`de1.api.radio-browser.info`). Запрос на кириллице транслитерируется
@@ -106,7 +111,16 @@ curl -H 'X-Panel-Request: 1' -H 'Content-Type: application/json' \
   латиницей. Найденная станция сохраняется в каталог только после того, как
   поток реально зазвучал, дубликаты по URL обновляются.
   `self.radio.add_favorite` ставит отметку избранного.
-- Ограничения: только MP3 (не AAC/OGG/HLS), нет метаданных ICY, нет повтора
+- В панели «Подобрать качество» проверяет URL и ищет потоки с тем же названием.
+  Список показывает найденные варианты до 128 кбит/с. Выбор меняет URL.
+  Radio ROKS предлагает 32 кбит/с AAC+ и 128 кбит/с MP3. Для других станций
+  список зависит от данных Radio Browser. Сначала предлагается сохранённый
+  поток, затем 64 и 32 кбит/с. Перекодирования на плате нет.
+- Битрейт в кбит/с берётся из заголовка `icy-br` или каталога. Для нового
+  URL без этих данных сохранение и импорт отклоняются. При воспроизведении
+  заголовок сервера имеет приоритет. Для старых записей без метаданных
+  повторно сохраните станцию через редактор, чтобы включить её в голосовой поиск.
+- Ограничения: MP3 и AAC/AAC+ в ADTS, без OGG и HLS, нет метаданных ICY, нет повтора
   при обрыве сети — при ошибке плеер останавливается и панель показывает
   причину.
 

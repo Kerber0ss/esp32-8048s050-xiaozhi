@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cmath>
+
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <vector>
 
+#include <esp_aac_dec.h>
+#include <esp_audio_simple_dec.h>
 #include <esp_log.h>
 #include <esp_mp3_dec.h>
 #include <esp_timer.h>
@@ -22,13 +24,15 @@
 #include "display.h"
 #include "panel/panel_storage.h"
 #include "panel/panel_validation.h"
+#include "radio/radio_quality.h"
+#include "radio/radio_search.h"
 #include "system_info.h"
 
 namespace radio {
 namespace {
 
 constexpr char kTag[] = "RadioPlayer";
-constexpr size_t kReadChunk = 4096;
+constexpr size_t kReadChunk = 8192;
 constexpr size_t kInitialFrameBytes = 8192;
 constexpr int kMaxRedirects = 3;
 constexpr int kConnectTimeoutMs = 8000;
@@ -56,8 +60,6 @@ bool IsMp3ContentType(const std::string& content_type, const std::string& url) {
         lower.find("application/octet-stream") != std::string::npos) {
         return true;
     }
-    // Some icecast servers answer with audio/aacp or audio/ogg; those are
-    // different codecs, not MP3 with a wrong label.
     if (lower.rfind("audio/", 0) == 0) {
         return false;
     }
@@ -67,13 +69,13 @@ bool IsMp3ContentType(const std::string& content_type, const std::string& url) {
 
 // One source URL for a station: follows redirects, then resolves a single
 // m3u/pls playlist level. HLS (.m3u8) is out of scope and reported as such.
-bool OpenStream(NetworkInterface* network, const std::string& source_url, std::string* error,
+bool OpenStream(NetworkInterface* network, panel::RadioStation& station, std::string* error,
                 std::unique_ptr<Http>* out_http, std::string* content_type) {
     if (network == nullptr) {
         *error = "сеть недоступна";
         return false;
     }
-    std::string url = source_url;
+    std::string url = station.url;
     for (int attempt = 0; attempt <= kMaxRedirects; ++attempt) {
         auto http = network->CreateHttp(0);
         if (!http) {
@@ -85,8 +87,8 @@ bool OpenStream(NetworkInterface* network, const std::string& source_url, std::s
         http->SetHeader("Icy-MetaData", "0");
         http->SetHeader("Accept", "audio/mpeg, audio/*;q=0.5, */*;q=0.1");
         http->SetHeader("User-Agent", SystemInfo::GetUserAgent());
-        if (!http->Open("GET", url)) {
-            *error = std::string("сеть: ") + http->GetStatusCode().error().Name();
+        if (auto opened = http->Open("GET", url); !opened) {
+            *error = std::string("сеть: ") + opened.error().Name();
             return false;
         }
         auto status = http->GetStatusCode();
@@ -164,8 +166,24 @@ bool OpenStream(NetworkInterface* network, const std::string& source_url, std::s
             url = next;
             continue;
         }
-        if (!IsMp3ContentType(*content_type, url)) {
+        const auto type = ToLower(*content_type);
+        station.aac =
+            type.starts_with("audio/aac") || type.starts_with("audio/x-aac") ||
+            (station.aac && (type.empty() || type.starts_with("application/octet-stream")));
+        if (!station.aac && !IsMp3ContentType(*content_type, url)) {
             *error = "формат потока не поддерживается: " + *content_type;
+            http->Close();
+            return false;
+        }
+        const auto header = http->GetResponseHeader("icy-br");
+        const int known = RoksRate(url);
+        if (!header.empty()) {
+            station.bitrate = ParseRate(header);
+        } else if (known) {
+            station.bitrate = known;
+        }
+        if (!AllowedRate(station.bitrate)) {
+            *error = station.bitrate ? "поток выше 128 кбит/с" : "сервер не указал битрейт";
             http->Close();
             return false;
         }
@@ -176,39 +194,38 @@ bool OpenStream(NetworkInterface* network, const std::string& source_url, std::s
     return false;
 }
 
-// Linear resampler with a rolling input buffer; keeps its phase between calls
-// so chunk boundaries do not click.
+// Keep phase in output-rate ticks. One previous sample bridges MP3 frames.
 class Resampler {
 public:
     void Reset(int source_rate, int output_rate) {
-        step_ = source_rate > 0 ? static_cast<double>(source_rate) / output_rate : 1.0;
-        position_ = 0.0;
-        buffer_.clear();
+        source_ = source_rate;
+        target_ = output_rate;
+        phase_ = 0;
+        have_previous_ = false;
     }
 
     void Process(const int16_t* samples, size_t count, std::vector<int16_t>* out) {
-        buffer_.insert(buffer_.end(), samples, samples + count);
-        if (buffer_.size() < 2) {
-            return;
-        }
-        while (position_ + 1.0 < static_cast<double>(buffer_.size())) {
-            const size_t index = static_cast<size_t>(position_);
-            const double fraction = position_ - static_cast<double>(index);
-            const double value = buffer_[index] * (1.0 - fraction) + buffer_[index + 1] * fraction;
-            out->push_back(static_cast<int16_t>(std::lround(value)));
-            position_ += step_;
-        }
-        const size_t consumed = static_cast<size_t>(position_);
-        if (consumed > 0) {
-            buffer_.erase(buffer_.begin(), buffer_.begin() + static_cast<ptrdiff_t>(consumed));
-            position_ -= static_cast<double>(consumed);
+        for (size_t i = 0; i < count; ++i) {
+            const int current = samples[i];
+            if (have_previous_) {
+                while (phase_ < target_) {
+                    const int value = previous_ * (target_ - phase_) + current * phase_;
+                    out->push_back(static_cast<int16_t>(value / target_));
+                    phase_ += source_;
+                }
+                phase_ -= target_;
+            }
+            previous_ = current;
+            have_previous_ = true;
         }
     }
 
 private:
-    double step_ = 1.0;
-    double position_ = 0.0;
-    std::vector<int16_t> buffer_;
+    int source_ = 1;
+    int target_ = 1;
+    int phase_ = 0;
+    int previous_ = 0;
+    bool have_previous_ = false;
 };
 
 void SetDisplayMessage(const char* text) {
@@ -224,6 +241,26 @@ void SetDisplayMessage(const char* text) {
 }
 
 }  // namespace
+
+bool CheckStation(panel::RadioStation& station, std::string& error) {
+    if (!panel::IsValidHttpUrl(station.url, false, &error))
+        return false;
+    const int known = RoksRate(station.url);
+    if (known) {
+        station.bitrate = known;
+        station.aac = known == 32;
+        if (!AllowedRate(known))
+            error = "выберите поток до 128 кбит/с";
+        return AllowedRate(known);
+    }
+    ApplyCatalogQuality(station);
+    std::unique_ptr<Http> http;
+    std::string type;
+    if (!OpenStream(Board::GetInstance().GetNetwork(), station, &error, &http, &type))
+        return false;
+    http->Close();
+    return true;
+}
 
 RadioPlayer& RadioPlayer::GetInstance() {
     static RadioPlayer instance;
@@ -247,12 +284,26 @@ void RadioPlayer::SetState(State state, const std::string& error) {
 }
 
 bool RadioPlayer::Play(const panel::RadioStation& station, std::string* error) {
+    {
+        // An explicit request replaces whatever a voice turn had paused.
+        std::lock_guard<std::mutex> lock(mutex_);
+        paused_ = false;
+        auto_resume_ = false;
+        resume_ = {};
+    }
+    return Start(station, error);
+}
+
+bool RadioPlayer::Start(const panel::RadioStation& station, std::string* error) {
     auto fail = [error](const std::string& message) {
         if (error != nullptr) {
             *error = message;
         }
         return false;
     };
+    if (station.bitrate > 128 || RoksRate(station.url) > 128) {
+        return fail("выберите поток до 128 кбит/с");
+    }
     if (!panel::PanelStorage::GetInstance().GetModules().radio) {
         return fail("модуль радио выключен в панели");
     }
@@ -260,18 +311,18 @@ bool RadioPlayer::Play(const panel::RadioStation& station, std::string* error) {
     if (!panel::IsValidHttpUrl(station.url, false, &url_error)) {
         return fail("некорректный URL станции: " + url_error);
     }
-    if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
-        return fail("радио включается только в режиме ожидания");
-    }
-    // A previous task closes the codec and the HTTP connection on its way out.
-    for (int i = 0; i < 400 && task_running_.load(); ++i) {
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-    if (task_running_.load()) {
-        return fail("предыдущая станция ещё останавливается");
-    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        const auto state = Application::GetInstance().GetDeviceState();
+        if (state != kDeviceStateIdle && state != kDeviceStateListening &&
+            state != kDeviceStateSpeaking) {
+            return fail("устройство занято");
+        }
+        if (task_running_.load()) {
+            return fail("сначала остановите предыдущую станцию");
+        }
+        stop_requested_.store(false);
+        task_running_.store(true);
         pending_ = station;
         status_ = {};
         status_.state = State::kConnecting;
@@ -279,29 +330,77 @@ bool RadioPlayer::Play(const panel::RadioStation& station, std::string* error) {
         status_.name = station.name;
         status_.url = station.url;
     }
-    stop_requested_.store(false);
-    task_running_.store(true);
     if (xTaskCreate(
             [](void* arg) {
                 auto* self = static_cast<RadioPlayer*>(arg);
-                panel::RadioStation station;
-                {
-                    std::lock_guard<std::mutex> lock(self->mutex_);
-                    station = self->pending_;
-                }
-                self->Run(station);
+                self->Run(self->pending_);
                 self->task_running_.store(false);
+                // The voice turn may end while the stream is still closing.
+                // Resume only from idle so a new conversation keeps the pause.
+                if (Application::GetInstance().GetDeviceState() == kDeviceStateIdle)
+                    self->Resume();
                 vTaskDelete(nullptr);
             },
             "radio_player", 8192, this, 3, nullptr) != pdPASS) {
-        task_running_.store(false);
         SetState(State::kError, "не удалось создать задачу радио");
+        task_running_.store(false);
         return fail("не удалось создать задачу радио");
     }
     return true;
 }
 
-void RadioPlayer::Stop() { stop_requested_.store(true); }
+void RadioPlayer::Pause() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!task_running_.load() || paused_ || status_.state == State::kError)
+            return;
+        resume_ = pending_;
+        paused_ = true;
+        auto_resume_ = true;
+    }
+    ESP_LOGI(kTag, "Paused for a voice turn");
+    stop_requested_.store(true);
+}
+
+bool RadioPlayer::Resume() {
+    panel::RadioStation station;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!paused_ || !auto_resume_ || task_running_.load())
+            return false;
+        // One automatic attempt per pause: a failed station must not make the
+        // player task restart itself in a loop.
+        auto_resume_ = false;
+        station = resume_;
+    }
+    std::string error;
+    if (!Start(station, &error)) {
+        ESP_LOGW(kTag, "Resume %s failed: %s", station.name.c_str(), error.c_str());
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        paused_ = false;
+        resume_ = {};
+    }
+    ESP_LOGI(kTag, "Resumed %s", station.name.c_str());
+    return true;
+}
+
+void RadioPlayer::Stop() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        paused_ = false;
+        auto_resume_ = false;
+        resume_ = {};
+    }
+    stop_requested_.store(true);
+}
+
+bool RadioPlayer::IsActive() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return task_running_.load() || paused_;
+}
 
 void RadioPlayer::Run(const panel::RadioStation& station) {
     auto& board = Board::GetInstance();
@@ -313,7 +412,8 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
     std::string error;
     std::string content_type;
     std::unique_ptr<Http> http;
-    if (!OpenStream(board.GetNetwork(), station.url, &error, &http, &content_type)) {
+    auto stream = station;
+    if (!OpenStream(board.GetNetwork(), stream, &error, &http, &content_type)) {
         ESP_LOGW(kTag, "Open %s failed: %s", station.url.c_str(), error.c_str());
         SetState(State::kError, error);
         SetDisplayMessage("");
@@ -322,14 +422,28 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
     ESP_LOGI(kTag, "Streaming %s (%s)", station.url.c_str(),
              content_type.empty() ? "unknown" : content_type.c_str());
 
-    void* decoder = nullptr;
-    if (esp_mp3_dec_open(nullptr, 0, &decoder) != ESP_AUDIO_ERR_OK) {
+    // HTTP reads are arbitrary fragments. The simple decoder assembles complete
+    // MPEG frames (including across reads) before decoding.
+    static const auto mp3 = esp_mp3_dec_register();
+    static const auto aac = esp_aac_dec_register();
+    const auto registered = stream.aac ? aac : mp3;
+    esp_aac_dec_cfg_t options = ESP_AAC_DEC_CONFIG_DEFAULT();
+    options.aac_plus_enable = true;
+    esp_audio_simple_dec_cfg_t config = {};
+    config.dec_type = stream.aac ? ESP_AUDIO_SIMPLE_DEC_TYPE_AAC : ESP_AUDIO_SIMPLE_DEC_TYPE_MP3;
+    if (stream.aac) {
+        config.dec_cfg = &options;
+        config.cfg_size = sizeof(options);
+    }
+    esp_audio_simple_dec_handle_t decoder = nullptr;
+    if (registered != ESP_AUDIO_ERR_OK ||
+        esp_audio_simple_dec_open(&config, &decoder) != ESP_AUDIO_ERR_OK) {
         http->Close();
-        SetState(State::kError, "не удалось открыть MP3-декодер");
+        SetState(State::kError, "не удалось открыть аудиодекодер");
         return;
     }
 
-    std::vector<uint8_t> input(kReadChunk);
+    std::vector<uint8_t> input(std::clamp<size_t>(stream.bitrate * 48, 2048, kReadChunk));
     std::vector<uint8_t> frame(kInitialFrameBytes);
     std::vector<int16_t> mono;
     std::vector<int16_t> pcm;
@@ -338,59 +452,86 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
     Resampler resampler;
     const int output_rate = codec->output_sample_rate() > 0 ? codec->output_sample_rate() : 24000;
     bool started = false;
-    bool first = true;
+    int64_t last_write_ms = 0;
+    esp_audio_simple_dec_info_t info = {};
+    size_t buffered = 0;
     int64_t played_ms = 0;
     const int64_t begun_ms = esp_timer_get_time() / 1000;
 
-    SetDisplayMessage(station.name.empty() ? "Радио" : station.name.c_str());
-
-    while (!stop_requested_.load()) {
+    while (!stop_requested_.load() && error.empty()) {
         if (esp_timer_get_time() / 1000 - begun_ms > kMaxSessionMs) {
             ESP_LOGI(kTag, "Session limit reached, stopping");
             break;
         }
-        auto read = http->Read(reinterpret_cast<char*>(input.data()), input.size());
+        auto read =
+            http->Read(reinterpret_cast<char*>(input.data() + buffered), input.size() - buffered);
         if (!read) {
             error = std::string("сеть: ") + read.error().Name();
+            break;
+        }
+        if (!started && esp_timer_get_time() / 1000 - begun_ms > 15000) {
+            error = "нет декодируемых аудиокадров";
             break;
         }
         if (*read <= 0) {
             break;  // The stream ended.
         }
-        esp_audio_dec_in_raw_t raw = {};
+        buffered += static_cast<size_t>(*read);
+        // Prime once. The HTTP client's bounded receive queue then refills
+        // while I2S consumes this first batch.
+        if (!started && buffered < input.size()) {
+            continue;
+        }
+        esp_audio_simple_dec_raw_t raw = {};
         raw.buffer = input.data();
-        raw.len = static_cast<uint32_t>(*read);
-        while (raw.len > 0 && !stop_requested_.load()) {
-            esp_audio_dec_out_frame_t out = {};
+        raw.len = static_cast<uint32_t>(buffered);
+        buffered = 0;
+        while (raw.len > 0 && !stop_requested_.load() && error.empty()) {
+            esp_audio_simple_dec_out_t out = {};
             out.buffer = frame.data();
             out.len = static_cast<uint32_t>(frame.size());
-            esp_audio_dec_info_t info = {};
-            esp_audio_err_t result = esp_mp3_dec_decode(decoder, &raw, &out, &info);
-            if (result == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
-                frame.resize(std::max<size_t>(out.needed_size, frame.size() * 2));
-                continue;
-            }
-            if (result != ESP_AUDIO_ERR_OK) {
-                // A damaged frame: skip its input bytes and resynchronise.
-                if (raw.consumed == 0) {
-                    raw.len = 0;
-                } else {
-                    raw.buffer += raw.consumed;
-                    raw.len -= raw.consumed;
-                }
-                continue;
+            raw.consumed = 0;
+            const auto result = esp_audio_simple_dec_process(decoder, &raw, &out);
+            if (result != ESP_AUDIO_ERR_OK || raw.consumed > raw.len ||
+                (!raw.consumed && !out.decoded_size)) {
+                error = "ошибка декодирования аудио: " + std::to_string(result);
+                break;
             }
             raw.buffer += raw.consumed;
             raw.len -= raw.consumed;
-            if (first) {
-                first = false;
-                if (info.sample_rate == 0) {
-                    error = "декодер не сообщил частоту дискретизации";
+            if (!out.decoded_size) {
+                continue;
+            }
+            if (!info.sample_rate) {
+                if (esp_audio_simple_dec_get_info(decoder, &info) != ESP_AUDIO_ERR_OK ||
+                    info.sample_rate < 8000 || info.sample_rate > 48000 ||
+                    info.bits_per_sample != 16 || (info.channel != 1 && info.channel != 2)) {
+                    error = "неподдерживаемый формат аудио";
                     break;
                 }
-                resampler.Reset(static_cast<int>(info.sample_rate), output_rate);
+                ESP_LOGI(kTag, "%s %d kbps, %lu Hz, %u channels -> %d Hz mono",
+                         stream.aac ? "AAC" : "MP3", stream.bitrate,
+                         static_cast<unsigned long>(info.sample_rate), info.channel, output_rate);
+                resampler.Reset(info.sample_rate, output_rate);
+                // Only the player waits. Keep the request alive until the main
+                // task acknowledges it, even if Stop arrives in the meantime.
+                std::atomic<bool> ready{false};
+                Application::GetInstance().Schedule([this, &ready]() {
+                    if (!stop_requested_.load() &&
+                        !Application::GetInstance().PrepareRadioPlayback()) {
+                        Stop();
+                    }
+                    ready.store(true);
+                });
+                while (!ready.load()) {
+                    vTaskDelay(1);
+                }
+                if (stop_requested_.load()) {
+                    break;
+                }
+                SetDisplayMessage(station.name.empty() ? "Радио" : station.name.c_str());
             }
-            const size_t channels = info.channel == 0 ? 1 : info.channel;
+            const size_t channels = info.channel;
             const size_t frame_samples = out.decoded_size / (2 * channels);
             const auto* samples = reinterpret_cast<const int16_t*>(frame.data());
             mono.resize(frame_samples);
@@ -410,9 +551,25 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
             for (int16_t sample : pcm) {
                 pending.push_back(sample);
                 if (pending.size() >= kWriteFrames) {
-                    codec->WritePlayback(pending.data(), static_cast<int>(pending.size()));
+                    if (stop_requested_.load()) {
+                        break;
+                    }
+                    if (codec->WritePlayback(pending.data(), kWriteFrames) != kWriteFrames) {
+                        error = "ошибка вывода звука";
+                        break;
+                    }
+                    const int64_t now_ms = esp_timer_get_time() / 1000;
+                    if (last_write_ms && now_ms - last_write_ms > 60) {
+                        ESP_LOGW(kTag, "PCM write gap: %lld ms",
+                                 static_cast<long long>(now_ms - last_write_ms));
+                    }
+                    last_write_ms = now_ms;
                     played_ms += static_cast<int64_t>(pending.size()) * 1000 / output_rate;
                     pending.clear();
+                    if (played_ms % 1000 == 0) {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        status_.played_ms = played_ms;
+                    }
                     if (!started) {
                         started = true;
                         {
@@ -426,7 +583,7 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
                             callback = on_started_;
                         }
                         if (callback) {
-                            callback(station);
+                            callback(stream);
                         }
                     }
                 }
@@ -434,11 +591,14 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
         }
     }
 
+    if (!started && error.empty() && !stop_requested_.load()) {
+        error = "поток без звука";
+    }
     // Drain the last partial block so the stop is not cut mid-word.
-    if (!stop_requested_.load() && !pending.empty()) {
+    if (!stop_requested_.load() && error.empty() && !pending.empty()) {
         codec->WritePlayback(pending.data(), static_cast<int>(pending.size()));
     }
-    esp_mp3_dec_close(decoder);
+    esp_audio_simple_dec_close(decoder);
     http->Close();
     SetDisplayMessage("");
     {
