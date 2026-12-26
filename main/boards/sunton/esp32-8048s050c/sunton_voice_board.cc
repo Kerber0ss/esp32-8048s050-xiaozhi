@@ -1954,6 +1954,8 @@ private:
     int radar_minutes_ = -1;
     uint16_t* map_pixels_ = nullptr;
     radar::Frame radar_frame_{};
+    radar::OpeningPreview radar_preview_;
+    bool had_preview_ = false;
     unsigned last_map_serial_ = 0;
     bool had_alerts_ = false, had_targets_ = false;
 
@@ -2024,26 +2026,33 @@ private:
                                  LV_COLOR_FORMAT_RGB565);
             lv_obj_set_pos(map_canvas_, 5, 4);
         }
-        radar::Poll(radar_frame_);
+        radar::Poll(&radar_frame_, initial);
         const auto& data = radar_frame_.data;
-        auto age = esp_timer_get_time() / 1000 - radar_frame_.received;
+        const auto now = esp_timer_get_time() / 1000;
+        auto age = now - radar_frame_.received;
         bool alerts = data.valid && age < data.alerts_ms;
         bool targets = data.valid && age < data.targets_ms;
-        bool warning = alerts && data.level >= radar::Level::Yellow;
+        const bool expired =
+            data.valid && ((!alerts && data.alerts_ms > 0) || (!targets && data.targets_ms > 0));
+        const bool preview = radar_preview_.Show(initial, radar_frame_.serial, now, age, expired);
+        bool warning = !preview && alerts && data.level >= radar::Level::Yellow;
         RadarDurationLocked(
             warning && data.since ? int((data.generated - data.since + age / 1000) / 60) : -1);
         if (!initial && last_map_serial_ == radar_frame_.serial && alerts == had_alerts_ &&
-            targets == had_targets_)
+            targets == had_targets_ && preview == had_preview_)
             return;
         last_map_serial_ = radar_frame_.serial;
         had_alerts_ = alerts;
         had_targets_ = targets;
-        radar::Paint(map_pixels_, data, alerts, targets);
+        had_preview_ = preview;
+        radar::Paint(map_pixels_, data, alerts || (preview && data.alerts_ms > 0),
+                     targets || (preview && data.targets_ms > 0));
         lv_obj_invalidate(map_canvas_);
         bool waiting = !radar_frame_.received;
-        bool known = alerts && data.level != radar::Level::Unknown;
+        bool known = !preview && alerts && data.level != radar::Level::Unknown;
         bool red = warning && data.level == radar::Level::Red;
-        const char* status = waiting          ? "Загрузка..."
+        const char* status = preview          ? "Архив"
+                             : waiting        ? "Загрузка..."
                              : !data.valid    ? "Нет связи"
                              : !data.district ? "Нет района"
                              : !known         ? "Нет данных"
@@ -2066,7 +2075,7 @@ private:
         for (int i = 0; i < 6; ++i) {
             if (!radar_values_[i])
                 continue;
-            if (!targets || !data.district)
+            if (preview || !targets || !data.district)
                 lv_label_set_text(radar_values_[i], "-");
             else if (values[i] > 999)
                 lv_label_set_text(radar_values_[i], "999+");
@@ -2077,7 +2086,9 @@ private:
         struct tm tm{};
         char updated[64] = "Обновлено  --:--:--";
         if (t && localtime_r(&t, &tm))
-            strftime(updated, sizeof(updated), "Обновлено  %H:%M:%S", &tm);
+            strftime(updated, sizeof(updated), preview ? "Снимок  %H:%M:%S" : "Обновлено  %H:%M:%S",
+                     &tm);
+        lv_obj_set_style_text_color(radar_time_, preview ? AccentColor() : MutedColor(), 0);
         lv_label_set_text(radar_time_, updated);
     }
 
@@ -2770,6 +2781,8 @@ private:
         }
         if (page_index_ == 4)
             RefreshRadarLocked();
+        else
+            radar::Poll();
         if (page_index_ == 5)
             RefreshMusicLocked();
         if (page_index_ == 3) {

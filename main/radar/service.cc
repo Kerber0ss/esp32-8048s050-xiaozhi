@@ -1,5 +1,6 @@
 #include "service.h"
 #include <esp_heap_caps.h>
+#include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -21,9 +22,9 @@ namespace radar {
 namespace {
 std::mutex guard;
 Frame cache;
-bool busy = false;
+RefreshSchedule schedule;
 unsigned revision = 0;
-int64_t next_request = 0;
+
 int64_t millisNow() { return esp_timer_get_time() / 1000; }
 
 bool Fetch(Snapshot& out) {
@@ -63,16 +64,15 @@ bool Fetch(Snapshot& out) {
     http->Close();
     return false;
 }
-void Worker(void*) {
+void Worker(void* arg) {
     {
-        unsigned version;
-        {
-            std::lock_guard<std::mutex> lock(guard);
-            version = revision;
-        }
+        const auto version = static_cast<unsigned>(reinterpret_cast<uintptr_t>(arg));
         std::unique_ptr<Snapshot> data(new (std::nothrow) Snapshot{});
         bool ok = data && Fetch(*data);
+        const bool fresh = ok && (data->alerts_ms || data->targets_ms);
+        ESP_LOGI("Radar", "Refresh %s", fresh ? "OK" : "unavailable");
         std::lock_guard<std::mutex> lock(guard);
+        schedule.Finish(millisNow(), fresh);
         if (version == revision) {
             cache.received = millisNow();
             if (ok)
@@ -80,10 +80,7 @@ void Worker(void*) {
             else
                 cache.data.valid = false;
             ++cache.serial;
-            if (!ok || (!data->alerts_ms && !data->targets_ms))
-                next_request = cache.received + 30000;
         }
-        busy = false;
     }
     vTaskDelete(nullptr);
 }
@@ -95,22 +92,21 @@ void DistrictChanged(int district) {
     cache.data.valid = false;
     cache.data.district = district;
     cache.received = 0;
-    next_request = 0;
+    schedule.Invalidate();
 }
-void Poll(Frame& frame) {
+void Poll(Frame* frame, bool opening) {
     std::lock_guard<std::mutex> lock(guard);
-    if (frame.serial != cache.serial)
-        frame = cache;
     auto now = millisNow();
-    if (!busy && now >= next_request) {
-        busy = true;
-        next_request = now + 15000;
-        if (xTaskCreate(Worker, "radar", 12288, nullptr, 1, nullptr) != pdPASS) {
-            busy = false;
-            next_request = now + 30000;
+    if (RADAR_STATE_URL[0] && schedule.Begin(now, frame != nullptr, opening)) {
+        auto* arg = reinterpret_cast<void*>(static_cast<uintptr_t>(revision));
+        if (xTaskCreate(Worker, "radar", 12288, arg, 1, nullptr) != pdPASS) {
+            schedule.Finish(now, false);
             cache.data.valid = false;
+            cache.received = now;
             ++cache.serial;
         }
     }
+    if (frame && frame->serial != cache.serial)
+        *frame = cache;
 }
 }  // namespace radar
