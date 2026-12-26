@@ -15,6 +15,7 @@
 #include "device_clock.h"
 #include "display.h"
 #include "radio/radio_player.h"
+#include "radio/radio_quality.h"
 #include "radio/radio_search.h"
 #include "system_info.h"
 #include "wake_word_config.h"
@@ -314,6 +315,8 @@ cJSON* StationToJson(const RadioStation& station) {
     cJSON_AddStringToObject(item, "name", station.name.c_str());
     cJSON_AddStringToObject(item, "url", station.url.c_str());
     cJSON_AddBoolToObject(item, "favorite", station.favorite);
+    cJSON_AddNumberToObject(item, "bitrate", station.bitrate);
+    cJSON_AddStringToObject(item, "codec", station.aac ? "AAC" : "MP3");
     return item;
 }
 
@@ -798,6 +801,8 @@ esp_err_t HandleCreateStation(httpd_req_t* req) {
     station.name = std::move(name);
     station.url = std::move(url);
     station.favorite = favorite.value_or(false);
+    if (!radio::CheckStation(station, error))
+        return SendError(req, "400 Bad Request", error);
     stations.push_back(station);
     if (!storage.SaveStations(stations, &error)) {
         return SendError(req, "500 Internal Server Error", error);
@@ -842,8 +847,12 @@ esp_err_t HandleUpdateStation(httpd_req_t* req) {
     if (name) {
         it->name = *name;
     }
-    if (url) {
+    if (url && (*url != it->url || !radio::AllowedRate(it->bitrate))) {
         it->url = *url;
+        it->bitrate = 0;
+        it->aac = false;
+        if (!radio::CheckStation(*it, error))
+            return SendError(req, "400 Bad Request", error);
     }
     if (favorite) {
         it->favorite = *favorite;
@@ -921,7 +930,8 @@ esp_err_t HandleImportRadio(httpd_req_t* req) {
         if (station.id.empty() || duplicate) {
             station.id = storage.GenerateStationId(stations);
         }
-        if (!ValidateStationFields(station.name, station.url, error)) {
+        if (!ValidateStationFields(station.name, station.url, error) ||
+            !radio::CheckStation(station, error)) {
             return SendError(req, "400 Bad Request", error);
         }
         stations.push_back(std::move(station));
@@ -955,68 +965,16 @@ esp_err_t HandleCheckRadioUrl(httpd_req_t* req) {
     if (!root) {
         return SendError(req, "500 Internal Server Error", "недостаточно памяти");
     }
-    auto result = [&](bool ok, int status, const std::string& message,
-                      const std::string& content_type) {
-        cJSON_AddBoolToObject(root.get(), "ok", ok);
-        if (status > 0) {
-            cJSON_AddNumberToObject(root.get(), "status", status);
-        }
-        cJSON_AddStringToObject(root.get(), "message", message.c_str());
-        if (!content_type.empty()) {
-            cJSON_AddStringToObject(root.get(), "content_type", content_type.c_str());
-        }
-        return SendJson(req, root.get());
-    };
-    auto network = Board::GetInstance().GetNetwork();
-    if (network == nullptr) {
-        return result(false, 0, "сеть недоступна", "");
+    RadioStation station;
+    station.url = url;
+    const bool ok = radio::CheckStation(station, error);
+    cJSON_AddBoolToObject(root.get(), "ok", ok);
+    cJSON_AddStringToObject(root.get(), "message", ok ? "OK" : error.c_str());
+    if (ok) {
+        cJSON_AddNumberToObject(root.get(), "bitrate", station.bitrate);
+        cJSON_AddStringToObject(root.get(), "codec", station.aac ? "AAC" : "MP3");
     }
-
-    std::string current = url;
-    std::string content_type;
-    int status_code = 0;
-    for (int redirect = 0; redirect <= 3; redirect++) {
-        ParsedUrl parsed;
-        if (!ParseHttpUrl(current, false, parsed, &error, kMaxStationUrl)) {
-            return result(false, 0, error, "");
-        }
-        auto http = network->CreateHttp(0);
-        if (!http) {
-            return result(false, 0, "не удалось создать HTTP-клиент", "");
-        }
-        http->SetTimeout(4000);
-        http->SetHeader("User-Agent", SystemInfo::GetUserAgent());
-        auto opened = http->Open("GET", current);
-        if (!opened) {
-            return result(false, 0, std::string("сеть: ") + opened.error().Name(), "");
-        }
-        auto status = http->GetStatusCode();
-        if (!status) {
-            http->Close();
-            return result(false, 0, "не удалось получить HTTP-ответ", "");
-        }
-        status_code = *status;
-        content_type = http->GetResponseHeader("Content-Type");
-        if (status_code == 301 || status_code == 302 || status_code == 303 || status_code == 307 ||
-            status_code == 308) {
-            std::string location = http->GetResponseHeader("Location");
-            http->Close();
-            if (redirect == 3) {
-                return result(false, status_code, "слишком много редиректов", "");
-            }
-            if (!ResolveRedirect(current, location, current, &error)) {
-                return result(false, status_code, "некорректный редирект: " + error, "");
-            }
-            continue;
-        }
-        char buffer[128];
-        http->Read(buffer, sizeof(buffer));
-        http->Close();
-        bool ok = status_code >= 200 && status_code < 300;
-        std::string message = ok ? "OK" : ("HTTP " + std::to_string(status_code));
-        return result(ok, status_code, message, content_type);
-    }
-    return result(false, status_code, "слишком много редиректов", "");
+    return SendJson(req, root.get());
 }
 
 // ---- weather endpoints ----
@@ -1453,6 +1411,8 @@ esp_err_t HandleSearchRadio(httpd_req_t* req) {
         cJSON_AddStringToObject(item, "name", candidate.name.c_str());
         cJSON_AddStringToObject(item, "url", candidate.url.c_str());
         cJSON_AddBoolToObject(item, "saved", candidate.local);
+        cJSON_AddNumberToObject(item, "bitrate", candidate.bitrate);
+        cJSON_AddStringToObject(item, "codec", candidate.aac ? "AAC" : "MP3");
         if (!candidate.detail.empty()) {
             cJSON_AddStringToObject(item, "detail", candidate.detail.c_str());
         }

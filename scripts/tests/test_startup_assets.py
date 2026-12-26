@@ -57,6 +57,8 @@ class StartupAssetsTests(unittest.TestCase):
             struct RadioStation {
                 std::string id, name, url;
                 bool favorite = false;
+                int bitrate = 0;
+                bool aac = false;
             };
             class PanelStorage {
             public:

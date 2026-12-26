@@ -13,6 +13,7 @@
 #include "board.h"
 #include "cjson_utils.h"
 #include "panel/panel_validation.h"
+#include "radio/radio_quality.h"
 #include "system_info.h"
 
 namespace radio {
@@ -285,18 +286,34 @@ bool AddStations(const std::string& body, int limit, std::vector<Candidate>* out
         if (!cJSON_IsString(uuid) || !cJSON_IsString(name) || !cJSON_IsString(url)) {
             continue;
         }
-        if (!panel::IsValidHttpUrl(url->valuestring, false)) {
+        const auto* rate = cJSON_GetObjectItemCaseSensitive(item, "bitrate");
+        const auto* codec = cJSON_GetObjectItemCaseSensitive(item, "codec");
+        const auto* hls = cJSON_GetObjectItemCaseSensitive(item, "hls");
+        if (!cJSON_IsNumber(rate) || !AllowedRate(rate->valueint) ||
+            rate->valuedouble != rate->valueint || !cJSON_IsString(codec) ||
+            (cJSON_IsNumber(hls) && hls->valueint) || cJSON_IsTrue(hls) ||
+            !panel::IsValidText(name->valuestring, 64, false) ||
+            !panel::IsValidText(uuid->valuestring, 64, false)) {
+            continue;
+        }
+        const auto format = LowerCase(codec->valuestring);
+        const bool aac = format == "aac" || format == "aac+" || format == "aacp";
+        const int known = RoksRate(url->valuestring);
+        if ((!aac && format != "mp3") || (known && known != rate->valueint) ||
+            !panel::IsValidHttpUrl(url->valuestring, false)) {
             continue;
         }
         const std::string id = std::string(kBrowserPrefix) + uuid->valuestring;
         const bool duplicate =
-            std::any_of(out->begin(), out->end(),
-                        [&id](const Candidate& candidate) { return candidate.id == id; });
+            std::any_of(out->begin(), out->end(), [&](const Candidate& candidate) {
+                return candidate.id == id || candidate.url == url->valuestring;
+            });
         if (duplicate) {
             continue;
         }
         out->push_back({id, name->valuestring, url->valuestring,
-                        cJSON_IsString(country) ? country->valuestring : "", false});
+                        cJSON_IsString(country) ? country->valuestring : "", false, rate->valueint,
+                        aac});
     }
     return true;
 }
@@ -306,8 +323,9 @@ bool FetchStations(NetworkInterface* network, const std::string& name,
     if (network == nullptr || name.empty()) {
         return false;
     }
-    std::string url = std::string(kApiHost) + "/json/stations/search?name=" + UrlEncode(name) +
-                      "&limit=10&hidebroken=true&order=votes&reverse=true";
+    std::string url =
+        std::string(kApiHost) + "/json/stations/search?name=" + UrlEncode(name) +
+        "&bitrateMin=1&bitrateMax=128&limit=10&hidebroken=true&order=votes&reverse=true";
     if (!country_code.empty()) {
         url += "&countrycode=" + country_code;
     }
@@ -337,8 +355,19 @@ bool FetchStations(NetworkInterface* network, const std::string& name,
             http->Close();
             return false;
         }
-        const std::string body = http->ReadAll();
+        std::string body;
+        char buffer[512];
+        while (body.size() <= 32768) {
+            const auto read = http->Read(buffer, sizeof(buffer));
+            if (!read)
+                return false;
+            if (*read <= 0)
+                break;
+            body.append(buffer, *read);
+        }
         http->Close();
+        if (body.size() > 32768)
+            return false;
         return AddStations(body, limit, out);
     }
     return false;
@@ -366,19 +395,36 @@ bool Search(const std::string& query, int limit, std::vector<Candidate>* out, st
     }
     limit = std::clamp(limit, 1, 10);
 
+    const auto term = StripQueryWords(Transliterate(needle));
+    const bool roks = term == "roks" || term == "rocks" || term == "roks hd" ||
+                      Transliterate(StripQueryWords(needle)) == "roks";
     for (const auto& station : panel::PanelStorage::GetInstance().LoadStations()) {
-        if (LowerCase(station.name).find(needle) == std::string::npos) {
+        if (!AllowedRate(station.bitrate) ||
+            (LowerCase(station.name).find(needle) == std::string::npos &&
+             !(roks && RoksRate(station.url)))) {
             continue;
         }
         out->push_back({station.id, station.name, station.url,
-                        station.favorite ? "избранное" : "сохранённая", true});
+                        station.favorite ? "избранное" : "сохранённая", true, station.bitrate,
+                        station.aac});
         if (static_cast<int>(out->size()) >= limit) {
             break;
         }
     }
 
+    if (roks) {
+        for (int rate : {32, 128}) {
+            if (std::none_of(out->begin(), out->end(),
+                             [rate](const Candidate& c) { return RoksRate(c.url) == rate; })) {
+                out->push_back({"roks:" + std::to_string(rate), "Radio ROKS",
+                                rate == 32 ? "http://online.radioroks.ua/RadioROKS_Live"
+                                           : "http://online.radioroks.ua/RadioROKS",
+                                "Украина", false, rate, rate == 32});
+            }
+        }
+    }
     // Radio Browser answers slowly; only ask when the local catalog is thin.
-    if (static_cast<int>(out->size()) < limit) {
+    if (!roks && static_cast<int>(out->size()) < limit) {
         auto* network = Board::GetInstance().GetNetwork();
         const std::string stripped = StripQueryWords(needle);
         const std::string transliterated = Transliterate(stripped.empty() ? needle : stripped);
@@ -389,22 +435,33 @@ bool Search(const std::string& query, int limit, std::vector<Candidate>* out, st
             transliterated,
             needle,
         };
+        std::vector<std::string> tried;
         for (const auto& variant : variants) {
+            if (std::find(tried.begin(), tried.end(), variant) != tried.end())
+                continue;
+            tried.push_back(variant);
             if (static_cast<int>(out->size()) >= limit || variant.empty()) {
                 continue;
             }
-            FetchStations(network, variant, country, limit, out);
+            FetchStations(network, variant, country, 10, out);
             if (static_cast<int>(out->size()) >= limit) {
                 break;
             }
             // With a country filter the same name without the filter is the
             // useful second pass ("Радио РОКС" spelled in Latin lives in UA).
             if (!country.empty()) {
-                FetchStations(network, variant, "", limit, out);
+                FetchStations(network, variant, "", 10, out);
             }
         }
     }
 
+    std::stable_sort(out->begin(), out->end(), [](const Candidate& a, const Candidate& b) {
+        if (a.local != b.local)
+            return a.local;
+        return RateRank(a.bitrate) < RateRank(b.bitrate);
+    });
+    if (out->size() > static_cast<size_t>(limit))
+        out->resize(limit);
     if (out->empty()) {
         if (error != nullptr) {
             *error = "станции не найдены";
@@ -422,6 +479,17 @@ bool Search(const std::string& query, int limit, std::vector<Candidate>* out, st
         }
     }
     return true;
+}
+
+void ApplyCatalogQuality(panel::RadioStation& station) {
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    for (const auto& entry : cache) {
+        if (entry.url == station.url && !entry.local && AllowedRate(entry.bitrate)) {
+            station.bitrate = entry.bitrate;
+            station.aac = entry.aac;
+            return;
+        }
+    }
 }
 
 bool ResolveCandidate(const std::string& id, panel::RadioStation* out, std::string* error) {
@@ -443,6 +511,8 @@ bool ResolveCandidate(const std::string& id, panel::RadioStation* out, std::stri
         out->name = candidate.name;
         out->url = candidate.url;
         out->favorite = false;
+        out->bitrate = candidate.bitrate;
+        out->aac = candidate.aac;
         return true;
     }
     if (error != nullptr) {

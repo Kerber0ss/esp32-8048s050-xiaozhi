@@ -155,7 +155,8 @@ void McpServer::AddCommonTools() {
     // survive a server change; playback stops when the user starts talking.
     AddTool("self.radio.search",
             "Search internet radio stations by name. Looks at the saved catalog first, then "
-            "Radio Browser. Use the returned id with self.radio.play.",
+            "Radio Browser. Only streams up to 128 kbps. Prefer the saved quality, otherwise 64 or "
+            "32 kbps. Use the returned id with self.radio.play.",
             PropertyList({Property("query", kPropertyTypeString),
                           Property("limit", kPropertyTypeInteger, 5, 1, 10)}),
             [](const PropertyList& properties) -> ReturnValue {
@@ -178,6 +179,8 @@ void McpServer::AddCommonTools() {
                     cJSON_AddStringToObject(entry, "name", candidate.name.c_str());
                     cJSON_AddStringToObject(entry, "url", candidate.url.c_str());
                     cJSON_AddBoolToObject(entry, "saved", candidate.local);
+                    cJSON_AddNumberToObject(entry, "bitrate", candidate.bitrate);
+                    cJSON_AddStringToObject(entry, "codec", candidate.aac ? "AAC" : "MP3");
                     if (!candidate.detail.empty()) {
                         cJSON_AddStringToObject(entry, "detail", candidate.detail.c_str());
                     }

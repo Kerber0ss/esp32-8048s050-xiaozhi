@@ -150,8 +150,12 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
             }
         }
 #if CONFIG_SEND_WAKE_WORD_DATA
+        // Upload only the final 16 Opus frames. The entire cache is sent in a
+        // burst before listen/detect, sharing Wi-Fi TX capacity with MQTT.
+        // WakeNet itself still sees every microphone sample.
+        constexpr size_t kWakeUploadSamples = 16 * (16000 * OPUS_FRAME_DURATION_MS / 1000);
         if (wake_detector_ == WakeDetector::kWakeNet &&
-            !wake_word_audio_cache_.Initialize(16000 * 2)) {
+            !wake_word_audio_cache_.Initialize(kWakeUploadSamples)) {
             ESP_LOGW(TAG, "Wake-word audio upload disabled: PSRAM cache allocation failed");
         }
 #endif

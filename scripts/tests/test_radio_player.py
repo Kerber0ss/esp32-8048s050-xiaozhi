@@ -169,6 +169,24 @@ def function(source, signature):
 
 
 class RadioQueryTests(unittest.TestCase):
+    def test_stream_quality_and_roks_mounts(self):
+        header = ROOT / "main/radio/radio_quality.h"
+        self.compile_and_run(f'#include "{header}"\n' + r"""
+            #include <cassert>
+            using namespace radio;
+            int main() {
+                assert(!AllowedRate(0) && !AllowedRate(-1) && !AllowedRate(129));
+                assert(AllowedRate(128) && AllowedRate(32) && AllowedRate(64));
+                assert(RateRank(64) < RateRank(32) && RateRank(32) < RateRank(128));
+                assert(ParseRate("128") == 128);
+                assert(ParseRate("128junk") == 0 && ParseRate("4294967297") == 0);
+                assert(RoksRate("http://online.radioroks.ua/RadioROKS") == 128);
+                assert(RoksRate("https://online.radioroks.ua/RadioROKS_Live") == 32);
+                assert(!AllowedRate(RoksRate("https://online.radioroks.ua/RadioROKS_HD?x")));
+                assert(!RoksRate("http://other.example/RadioROKS"));
+            }
+        """)
+
     def test_cyrillic_queries_become_latin_and_country_filters(self):
         source = SEARCH.read_text()
         parts = [
@@ -268,7 +286,8 @@ class RadioWiringTests(unittest.TestCase):
     def test_starter_station_is_inserted_once(self):
         application = APPLICATION.read_text()
         self.assertIn("ConsumeSeedFlag", application)
-        self.assertIn("Radio ROKS HD", application)
+        self.assertIn('seed.bitrate = 128;', application)
+        self.assertNotIn("RadioROKS_HD", application)
         storage = (ROOT / "main/panel/panel_storage.cc").read_text()
         self.assertIn("bool PanelStorage::ConsumeSeedFlag", storage)
 

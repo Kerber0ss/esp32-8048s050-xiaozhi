@@ -28,7 +28,10 @@ struct Status {
     int64_t played_ms = 0;      // audio actually written in this session
 };
 
-// Streams an MP3 internet-radio station straight to the speaker: HTTP(S) read,
+// Resolve playlists and inspect the actual server headers before storage.
+bool CheckStation(panel::RadioStation& station, std::string& error);
+
+// Streams an MP3 or AAC internet-radio station straight to the speaker: HTTP(S) read,
 // MP3 decode, stereo-to-mono downmix and resample to the codec sample rate.
 // The conversation audio path (Opus/TTS) is untouched, so the caller must stop
 // the radio before the device leaves idle; Application does that on a state

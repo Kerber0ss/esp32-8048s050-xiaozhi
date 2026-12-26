@@ -166,10 +166,13 @@ void Application::Initialize() {
             stations.begin(), stations.end(),
             [&station](const panel::RadioStation& saved) { return saved.url == station.url; });
         if (existing != stations.end()) {
-            if (existing->name == station.name) {
+            if (existing->name == station.name && existing->bitrate == station.bitrate &&
+                existing->aac == station.aac) {
                 return;
             }
             existing->name = station.name;
+            existing->bitrate = station.bitrate;
+            existing->aac = station.aac;
         } else {
             if (stations.size() >= 32) {
                 ESP_LOGW(TAG, "Radio catalog is full; station not saved");
@@ -195,8 +198,9 @@ void Application::Initialize() {
         auto stations = storage.LoadStations();
         if (stations.empty()) {
             panel::RadioStation seed;
-            seed.name = "Radio ROKS HD";
-            seed.url = "http://online.radioroks.ua/RadioROKS_HD";
+            seed.name = "Radio ROKS";
+            seed.bitrate = 128;
+            seed.url = "http://online.radioroks.ua/RadioROKS";
             seed.id = storage.GenerateStationId(stations);
             stations.push_back(seed);
             std::string error;
@@ -834,7 +838,8 @@ void Application::InitializeProtocol() {
             if (strcmp(state->valuestring, "start") == 0) {
                 Schedule([this]() {
                     // A late TTS start from a closed session must not reclaim the speaker.
-                    if (!protocol_ || !protocol_->IsAudioChannelOpened()) {
+                    if (GetDeviceState() == kDeviceStateIdle &&
+                        (!protocol_ || !protocol_->IsAudioChannelOpened())) {
                         return;
                     }
                     aborted_ = false;

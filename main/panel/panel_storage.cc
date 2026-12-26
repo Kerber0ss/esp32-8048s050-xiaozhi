@@ -14,6 +14,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "radio/radio_quality.h"
+
 namespace panel {
 namespace {
 
@@ -108,6 +110,10 @@ cJSON* StationToJson(const RadioStation& station) {
     cJSON_AddStringToObject(item, "name", station.name.c_str());
     cJSON_AddStringToObject(item, "url", station.url.c_str());
     cJSON_AddBoolToObject(item, "favorite", station.favorite);
+    if (station.bitrate)
+        cJSON_AddNumberToObject(item, "kbps", station.bitrate);
+    if (station.aac)
+        cJSON_AddBoolToObject(item, "aac", true);
     return item;
 }
 
@@ -503,6 +509,14 @@ std::vector<RadioStation> PanelStorage::LoadStations() {
         station.name = name->valuestring;
         station.url = url->valuestring;
         station.favorite = cJSON_IsTrue(favorite);
+        const auto* rate = cJSON_GetObjectItemCaseSensitive(item, "kbps");
+        station.bitrate = cJSON_IsNumber(rate) ? rate->valueint : 0;
+        station.aac = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "aac"));
+        const int known = radio::RoksRate(station.url);
+        if (known) {
+            station.bitrate = known;
+            station.aac = known == 32;
+        }
         if (ValidateStation(station, nullptr)) {
             stations.push_back(std::move(station));
         }

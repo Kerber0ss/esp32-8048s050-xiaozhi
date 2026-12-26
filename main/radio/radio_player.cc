@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+#include <esp_aac_dec.h>
 #include <esp_audio_simple_dec.h>
 #include <esp_log.h>
 #include <esp_mp3_dec.h>
@@ -23,6 +24,8 @@
 #include "display.h"
 #include "panel/panel_storage.h"
 #include "panel/panel_validation.h"
+#include "radio/radio_quality.h"
+#include "radio/radio_search.h"
 #include "system_info.h"
 
 namespace radio {
@@ -57,8 +60,6 @@ bool IsMp3ContentType(const std::string& content_type, const std::string& url) {
         lower.find("application/octet-stream") != std::string::npos) {
         return true;
     }
-    // Some icecast servers answer with audio/aacp or audio/ogg; those are
-    // different codecs, not MP3 with a wrong label.
     if (lower.rfind("audio/", 0) == 0) {
         return false;
     }
@@ -68,13 +69,13 @@ bool IsMp3ContentType(const std::string& content_type, const std::string& url) {
 
 // One source URL for a station: follows redirects, then resolves a single
 // m3u/pls playlist level. HLS (.m3u8) is out of scope and reported as such.
-bool OpenStream(NetworkInterface* network, const std::string& source_url, std::string* error,
+bool OpenStream(NetworkInterface* network, panel::RadioStation& station, std::string* error,
                 std::unique_ptr<Http>* out_http, std::string* content_type) {
     if (network == nullptr) {
         *error = "сеть недоступна";
         return false;
     }
-    std::string url = source_url;
+    std::string url = station.url;
     for (int attempt = 0; attempt <= kMaxRedirects; ++attempt) {
         auto http = network->CreateHttp(0);
         if (!http) {
@@ -86,8 +87,8 @@ bool OpenStream(NetworkInterface* network, const std::string& source_url, std::s
         http->SetHeader("Icy-MetaData", "0");
         http->SetHeader("Accept", "audio/mpeg, audio/*;q=0.5, */*;q=0.1");
         http->SetHeader("User-Agent", SystemInfo::GetUserAgent());
-        if (!http->Open("GET", url)) {
-            *error = std::string("сеть: ") + http->GetStatusCode().error().Name();
+        if (auto opened = http->Open("GET", url); !opened) {
+            *error = std::string("сеть: ") + opened.error().Name();
             return false;
         }
         auto status = http->GetStatusCode();
@@ -165,8 +166,24 @@ bool OpenStream(NetworkInterface* network, const std::string& source_url, std::s
             url = next;
             continue;
         }
-        if (!IsMp3ContentType(*content_type, url)) {
+        const auto type = ToLower(*content_type);
+        station.aac =
+            type.starts_with("audio/aac") || type.starts_with("audio/x-aac") ||
+            (station.aac && (type.empty() || type.starts_with("application/octet-stream")));
+        if (!station.aac && !IsMp3ContentType(*content_type, url)) {
             *error = "формат потока не поддерживается: " + *content_type;
+            http->Close();
+            return false;
+        }
+        const auto header = http->GetResponseHeader("icy-br");
+        const int known = RoksRate(url);
+        if (!header.empty()) {
+            station.bitrate = ParseRate(header);
+        } else if (known) {
+            station.bitrate = known;
+        }
+        if (!AllowedRate(station.bitrate)) {
+            *error = station.bitrate ? "поток выше 128 кбит/с" : "сервер не указал битрейт";
             http->Close();
             return false;
         }
@@ -225,6 +242,26 @@ void SetDisplayMessage(const char* text) {
 
 }  // namespace
 
+bool CheckStation(panel::RadioStation& station, std::string& error) {
+    if (!panel::IsValidHttpUrl(station.url, false, &error))
+        return false;
+    const int known = RoksRate(station.url);
+    if (known) {
+        station.bitrate = known;
+        station.aac = known == 32;
+        if (!AllowedRate(known))
+            error = "выберите поток до 128 кбит/с";
+        return AllowedRate(known);
+    }
+    ApplyCatalogQuality(station);
+    std::unique_ptr<Http> http;
+    std::string type;
+    if (!OpenStream(Board::GetInstance().GetNetwork(), station, &error, &http, &type))
+        return false;
+    http->Close();
+    return true;
+}
+
 RadioPlayer& RadioPlayer::GetInstance() {
     static RadioPlayer instance;
     return instance;
@@ -253,6 +290,9 @@ bool RadioPlayer::Play(const panel::RadioStation& station, std::string* error) {
         }
         return false;
     };
+    if (station.bitrate > 128 || RoksRate(station.url) > 128) {
+        return fail("выберите поток до 128 кбит/с");
+    }
     if (!panel::PanelStorage::GetInstance().GetModules().radio) {
         return fail("модуль радио выключен в панели");
     }
@@ -306,7 +346,8 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
     std::string error;
     std::string content_type;
     std::unique_ptr<Http> http;
-    if (!OpenStream(board.GetNetwork(), station.url, &error, &http, &content_type)) {
+    auto stream = station;
+    if (!OpenStream(board.GetNetwork(), stream, &error, &http, &content_type)) {
         ESP_LOGW(kTag, "Open %s failed: %s", station.url.c_str(), error.c_str());
         SetState(State::kError, error);
         SetDisplayMessage("");
@@ -316,19 +357,27 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
              content_type.empty() ? "unknown" : content_type.c_str());
 
     // HTTP reads are arbitrary fragments. The simple decoder assembles complete
-    // MPEG frames (including across reads) before calling the MP3 decoder.
-    static const auto registered = esp_mp3_dec_register();
+    // MPEG frames (including across reads) before decoding.
+    static const auto mp3 = esp_mp3_dec_register();
+    static const auto aac = esp_aac_dec_register();
+    const auto registered = stream.aac ? aac : mp3;
+    esp_aac_dec_cfg_t options = ESP_AAC_DEC_CONFIG_DEFAULT();
+    options.aac_plus_enable = true;
     esp_audio_simple_dec_cfg_t config = {};
-    config.dec_type = ESP_AUDIO_SIMPLE_DEC_TYPE_MP3;
+    config.dec_type = stream.aac ? ESP_AUDIO_SIMPLE_DEC_TYPE_AAC : ESP_AUDIO_SIMPLE_DEC_TYPE_MP3;
+    if (stream.aac) {
+        config.dec_cfg = &options;
+        config.cfg_size = sizeof(options);
+    }
     esp_audio_simple_dec_handle_t decoder = nullptr;
     if (registered != ESP_AUDIO_ERR_OK ||
         esp_audio_simple_dec_open(&config, &decoder) != ESP_AUDIO_ERR_OK) {
         http->Close();
-        SetState(State::kError, "не удалось открыть MP3-декодер");
+        SetState(State::kError, "не удалось открыть аудиодекодер");
         return;
     }
 
-    std::vector<uint8_t> input(kReadChunk);
+    std::vector<uint8_t> input(std::clamp<size_t>(stream.bitrate * 48, 2048, kReadChunk));
     std::vector<uint8_t> frame(kInitialFrameBytes);
     std::vector<int16_t> mono;
     std::vector<int16_t> pcm;
@@ -355,7 +404,7 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
             break;
         }
         if (!started && esp_timer_get_time() / 1000 - begun_ms > 15000) {
-            error = "нет декодируемых кадров MP3";
+            error = "нет декодируемых аудиокадров";
             break;
         }
         if (*read <= 0) {
@@ -379,7 +428,7 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
             const auto result = esp_audio_simple_dec_process(decoder, &raw, &out);
             if (result != ESP_AUDIO_ERR_OK || raw.consumed > raw.len ||
                 (!raw.consumed && !out.decoded_size)) {
-                error = "ошибка декодирования MP3: " + std::to_string(result);
+                error = "ошибка декодирования аудио: " + std::to_string(result);
                 break;
             }
             raw.buffer += raw.consumed;
@@ -391,10 +440,11 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
                 if (esp_audio_simple_dec_get_info(decoder, &info) != ESP_AUDIO_ERR_OK ||
                     info.sample_rate < 8000 || info.sample_rate > 48000 ||
                     info.bits_per_sample != 16 || (info.channel != 1 && info.channel != 2)) {
-                    error = "неподдерживаемый формат MP3";
+                    error = "неподдерживаемый формат аудио";
                     break;
                 }
-                ESP_LOGI(kTag, "MP3 %lu Hz, %u channels -> %d Hz mono",
+                ESP_LOGI(kTag, "%s %d kbps, %lu Hz, %u channels -> %d Hz mono",
+                         stream.aac ? "AAC" : "MP3", stream.bitrate,
                          static_cast<unsigned long>(info.sample_rate), info.channel, output_rate);
                 resampler.Reset(info.sample_rate, output_rate);
                 // Only the player waits. Keep the request alive until the main
@@ -467,7 +517,7 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
                             callback = on_started_;
                         }
                         if (callback) {
-                            callback(station);
+                            callback(stream);
                         }
                     }
                 }
@@ -476,7 +526,7 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
     }
 
     if (!started && error.empty() && !stop_requested_.load()) {
-        error = "поток без звука MP3";
+        error = "поток без звука";
     }
     // Drain the last partial block so the stop is not cut mid-word.
     if (!stop_requested_.load() && error.empty() && !pending.empty()) {
