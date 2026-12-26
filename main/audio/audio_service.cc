@@ -1,5 +1,7 @@
 #include "audio_service.h"
+#include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <freertos/idf_additions.h>
 #include <cstring>
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
@@ -163,14 +165,30 @@ void AudioService::Start() {
         "audio_output", 2048, this, 4, &audio_output_task_handle_);
 #endif
 
-    /* Start the opus codec task */
-    xTaskCreate(
-        [](void* arg) {
-            AudioService* audio_service = (AudioService*)arg;
-            audio_service->OpusCodecTask();
-            vTaskDelete(NULL);
-        },
-        "opus_codec", 2048 * 12, this, 2, &opus_codec_task_handle_);
+    // Keep DMA-capable SRAM available for Wi-Fi. The codec stack never
+    // serves as an I2S DMA buffer. XIP keeps external stacks accessible.
+    constexpr uint32_t kOpusStackBytes = 24 * 1024;
+#if CONFIG_SPIRAM_XIP_FROM_PSRAM && CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    if (xTaskCreateWithCaps(
+            [](void* arg) {
+                static_cast<AudioService*>(arg)->OpusCodecTask();
+                vTaskDeleteWithCaps(nullptr);
+            },
+            "opus_codec", kOpusStackBytes, this, 2, &opus_codec_task_handle_,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
+        ESP_LOGI(TAG, "Opus task stack: 24 KiB PSRAM");
+        return;
+    }
+    ESP_LOGW(TAG, "PSRAM stack unavailable, using internal RAM for Opus");
+#endif
+    if (xTaskCreate(
+            [](void* arg) {
+                static_cast<AudioService*>(arg)->OpusCodecTask();
+                vTaskDelete(nullptr);
+            },
+            "opus_codec", kOpusStackBytes, this, 2, &opus_codec_task_handle_) != pdPASS) {
+        ESP_LOGE(TAG, "Cannot start Opus task");
+    }
 }
 
 void AudioService::Stop() {
@@ -243,6 +261,7 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
 }
 
 void AudioService::AudioInputTask() {
+    std::vector<int16_t> data;  // Reuse the microphone buffer between 10 ms reads.
     constexpr EventBits_t kAudioInputActiveBits = AS_EVENT_AUDIO_TESTING_RUNNING |
                                                   AS_EVENT_WAKE_WORD_RUNNING |
                                                   AS_EVENT_AUDIO_PROCESSOR_RUNNING;
@@ -311,8 +330,7 @@ void AudioService::AudioInputTask() {
 
         /* Feed the selected audio engine */
         if (bits & (AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING)) {
-            int samples = 160;  // 10ms
-            std::vector<int16_t> data;
+            constexpr int samples = 160;  // 10ms
             if (ReadAudioData(data, 16000, samples)) {
                 audio_engine_->Feed(std::move(data));
                 continue;
@@ -495,17 +513,22 @@ void AudioService::OpusCodecTask() {
                     packet->payload.resize(out.encoded_bytes);
 
                     if (task.type == kAudioTaskTypeEncodeToSendQueue) {
+                        bool queued = false;
                         {
                             std::lock_guard<std::mutex> lock2(audio_queue_mutex_);
-                            /* Never let a full send queue stall encoding: stale realtime
-                             * audio is useless to the server, so drop the oldest packet. */
-                            if (audio_send_queue_.size() >= MAX_SEND_PACKETS_IN_QUEUE) {
-                                audio_send_queue_.pop_front();
-                                debug_statistics_.send_drop_count++;
+                            if (accepting_voice_ &&
+                                task.capture_generation == capture_generation_) {
+                                uplink_.Push(std::move(packet), task.speech, [&](auto frame) {
+                                    if (audio_send_queue_.full()) {
+                                        audio_send_queue_.pop_front();
+                                        debug_statistics_.send_drop_count++;
+                                    }
+                                    audio_send_queue_.push_back(std::move(frame));
+                                    queued = true;
+                                });
                             }
-                            audio_send_queue_.push_back(std::move(packet));
                         }
-                        if (callbacks_.on_send_queue_available) {
+                        if (queued && callbacks_.on_send_queue_available) {
                             callbacks_.on_send_queue_available();
                         }
                     } else if (task.type == kAudioTaskTypeEncodeToTestingQueue) {
@@ -581,6 +604,13 @@ void AudioService::PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t
     {
         /* Push the task to the encode queue */
         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
+
+        if (type == kAudioTaskTypeEncodeToSendQueue) {
+            if (!accepting_voice_)
+                return;
+            task.capture_generation = capture_generation_;
+            task.speech = voice_detected_.load();
+        }
 
         /* If the task is to send queue, we need to set the timestamp */
         if (type == kAudioTaskTypeEncodeToSendQueue && !timestamp_queue_.empty()) {
@@ -728,9 +758,21 @@ void AudioService::ReleaseWakeWordResources() {
 #endif
 }
 
-void AudioService::EnableVoiceProcessing(bool enable) {
+void AudioService::EnableVoiceProcessing(bool enable, bool suppress_silence) {
     ESP_LOGD(TAG, "%s voice processing", enable ? "Enabling" : "Disabling");
 
+    {
+        std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+        ++capture_generation_;
+        accepting_voice_ = enable;
+        audio_send_queue_.clear();
+        voice_detected_ = false;
+#if CONFIG_USE_AUDIO_PROCESSOR && CONFIG_IDF_TARGET_ESP32S3
+        uplink_.Reset(enable && suppress_silence);
+#else
+        uplink_.Reset(false);
+#endif
+    }
     if (enable) {
         // A new listening phase starts here (the state machine re-enters
         // listening after a server greeting too): summarise the phase that
@@ -922,7 +964,7 @@ void AudioService::LogAndResetSessionStatistics() {
     // the uplink, rx/decode/playback counters for the downlink, queue depths
     // and in-flight flags to see where the pipeline stands, plus the codec
     // state (volume, output/input enable) that mutes or gates the audio.
-    ESP_LOGD(TAG,
+    ESP_LOGI(TAG,
              "Session stats: mic=%lu vad=%lu enc=%lu encdrop=%lu sent=%lu senddrop=%lu | "
              "rx=%lu rxdrop=%lu dec=%lu decfail=%lu play=%lu | "
              "q dec=%u play=%u send=%u enc=%u decif=%d outif=%d | vol=%d out=%d in=%d",

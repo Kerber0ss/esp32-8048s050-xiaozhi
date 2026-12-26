@@ -39,6 +39,18 @@ cache implementation, and the encoder reads it one Opus frame at a time. This
 avoids the previous per-chunk internal-SRAM allocations and temporary PCM
 concatenation buffer.
 
+## Voice uplink and internal memory
+
+On ESP32-S3 with AFE processing, auto-stop mode retains up to 180 ms of
+encoded audio before a speech detection and sends 1.2 seconds of continuous
+audio after it. Longer pauses send one frame per 900 ms. Each turn discards
+old queued frames and resets network backoff. Manual and real-time modes
+continue to send every frame.
+
+With PSRAM XIP and external task stacks enabled, the Opus task requests its
+24 KiB stack in PSRAM, falling back to internal RAM if allocation fails.
+The microphone input task reuses its PCM buffer across reads.
+
 ## Input data flow
 
 ### Board input layouts

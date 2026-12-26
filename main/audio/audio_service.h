@@ -24,6 +24,7 @@
 #include "fixed_queue.h"
 #include "ogg_demuxer.h"
 #include "protocol.h"
+#include "speech_uplink.h"
 #include "wake_word_config.h"
 
 /*
@@ -101,6 +102,8 @@ enum AudioTaskType {
 
 struct AudioTask {
     AudioTaskType type;
+    bool speech = false;
+    uint32_t capture_generation = 0;
     std::vector<int16_t> pcm;
     uint32_t timestamp = 0;
     uint32_t playback_id = 0;
@@ -151,7 +154,7 @@ public:
 
     void EnableWakeWordDetection(bool enable);
     void ReleaseWakeWordResources();
-    void EnableVoiceProcessing(bool enable);
+    void EnableVoiceProcessing(bool enable, bool suppress_silence = false);
     void EnableAudioTesting(bool enable);
     void EnableDeviceAec(bool enable);
 
@@ -206,6 +209,10 @@ private:
         audio_testing_queue_;
     FixedQueue<AudioTask, MAX_ENCODE_TASKS_IN_QUEUE> audio_encode_queue_;
     FixedQueue<AudioTask, MAX_PLAYBACK_TASKS_IN_QUEUE> audio_playback_queue_;
+    // Guarded by audio_queue_mutex_, including resets between turns.
+    SpeechUplink<std::unique_ptr<AudioStreamPacket>, OPUS_FRAME_DURATION_MS> uplink_;
+    uint32_t capture_generation_ = 0;
+    bool accepting_voice_ = false;
     bool decode_in_flight_ = false;
     bool output_in_flight_ = false;
     bool playback_drained_notified_ = true;
@@ -214,7 +221,7 @@ private:
     FixedQueue<uint32_t, MAX_TIMESTAMPS_IN_QUEUE> timestamp_queue_;
 
     bool audio_engine_initialized_ = false;
-    bool voice_detected_ = false;
+    std::atomic<bool> voice_detected_{false};
 #if CONFIG_USE_DEVICE_AEC
     bool device_aec_enabled_ = true;
 #else

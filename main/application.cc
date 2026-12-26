@@ -1376,9 +1376,11 @@ void Application::StartListeningAudio() {
         return;
     }
 
-    // Send the start listening command
+    // A previous turn may have ended while the uplink was backing off.
+    tx_backoff_until_us_ = 0;
+    tx_fail_streak_ = 0;
     protocol_->SendStartListening(listening_mode_);
-    audio_service_.EnableVoiceProcessing(true);
+    audio_service_.EnableVoiceProcessing(true, listening_mode_ == kListeningModeAutoStop);
 
     ConfigureWakeWordForListening();
 
