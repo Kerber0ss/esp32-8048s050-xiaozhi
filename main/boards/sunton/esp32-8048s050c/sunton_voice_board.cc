@@ -1309,7 +1309,6 @@ private:
         const auto state = Application::GetInstance().GetDeviceState();
         if (state != kDeviceStateIdle && !(state == kDeviceStateWifiConfiguring && page == 3))
             return;
-        ESP_LOGI(kTag, "Navigation tap page=%d", page);
         self->ShowPageLocked(page);
     }
 
@@ -3014,36 +3013,6 @@ private:
         });
     }
 
-    bool checked_touch_ = false;
-
-    // Probe the actual LVGL hierarchy once, without triggering actions or changing pages.
-    void CheckTouchTargetsLocked() {
-        auto* screen = lv_screen_active();
-        lv_obj_update_layout(screen);
-        auto hit = [&](int x, int y) {
-            lv_point_t p{x, y};
-            auto* hit = lv_indev_search_obj(lv_layer_sys(), &p);
-            if (!hit)
-                hit = lv_indev_search_obj(lv_layer_top(), &p);
-            return hit ? hit : lv_indev_search_obj(screen, &p);
-        };
-        int passed = 0, tested = 0;
-        for (auto* button : rail_buttons_) {
-            if (!button || lv_obj_has_flag(button, LV_OBJ_FLAG_HIDDEN))
-                continue;
-            lv_area_t rect;
-            lv_obj_get_coords(button, &rect);
-            for (int x : {kRailX + 8, kRailX + kRailWidth / 2, kRailX + kRailWidth - 9}) {
-                ++tested;
-                if (hit(x, (rect.y1 + rect.y2) / 2) == button)
-                    ++passed;
-            }
-        }
-        ESP_LOGI(
-            kTag, "Touch check: rail %d/%d, portrait %d", passed, tested,
-            hit(kContentX + kAvatarCardWidth / 2, kContentY + kContentHeight / 2) == avatar_card_);
-    }
-
     void TickWidgets() {
         WifiPicker::Tick();
         if (wifi_list_ && !lv_obj_has_flag(wifi_list_, LV_OBJ_FLAG_HIDDEN) &&
@@ -3065,10 +3034,6 @@ private:
                 ShowPageLocked(0);
             }
             return;
-        }
-        if (!checked_touch_ && page_index_ == 0) {
-            CheckTouchTargetsLocked();
-            checked_touch_ = true;
         }
         const panel::ModuleFlags flags = panel::PanelStorage::GetInstance().GetModules();
         const bool changed = flags.radio != modules_.radio || flags.weather != modules_.weather ||
@@ -3176,10 +3141,11 @@ private:
         if (point.x < kContentX || point.x >= kContentX + kAvatarCardWidth || point.y < kContentY ||
             point.y >= kContentY + kContentHeight)
             return;
-        ESP_LOGI(kTag, "Portrait tap (%d,%d)", int(point.x), int(point.y));
         auto& app = Application::GetInstance();
         const DeviceState state = app.GetDeviceState();
-        if (state == kDeviceStateStarting) {
+        if (state != kDeviceStateIdle && state != kDeviceStateListening &&
+            state != kDeviceStateSpeaking && state != kDeviceStateConnecting &&
+            state != kDeviceStateNotifying) {
             return;
         }
         if (state == kDeviceStateSpeaking) {

@@ -226,6 +226,9 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
                 strftime(time_str, sizeof(time_str), "%H:%M", &tm_now);
                 SetStatus(time_str);
             }
+        } else if (update_all || last_displayed_clock_min_ != -1) {
+            last_displayed_clock_min_ = -1;
+            SetStatus("--:--");
         }
     } else {
         // Reset so the clock re-appears immediately when idle resumes.
