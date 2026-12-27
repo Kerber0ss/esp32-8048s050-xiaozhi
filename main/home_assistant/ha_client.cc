@@ -12,6 +12,8 @@
 
 #include "board.h"
 #include "cjson_utils.h"
+#include "device_clock.h"
+#include "home_assistant/sumy_schedule.h"
 #include "panel/panel_storage.h"
 #include "panel/panel_validation.h"
 #include "system_info.h"
@@ -89,7 +91,7 @@ bool Request(const std::string& path, const std::string& body, std::string* resp
     if (!body.empty()) {
         http->SetContent(std::string(body));
     }
-    auto opened = http->Open("POST", url);
+    auto opened = http->Open(body.empty() ? "GET" : "POST", url);
     if (!opened) {
         return transient(opened.error());
     }
@@ -112,7 +114,7 @@ bool Request(const std::string& path, const std::string& body, std::string* resp
             http->Close();
             return transient(n.error());
         }
-        if (*n < 0 || response->size() + *n > 65536) {
+        if (*n < 0 || response->size() + *n > (body.empty() ? 24576u : 65536u)) {
             http->Close();
             *error = "Ошибка чтения или слишком большой ответ HA";
             return false;
@@ -193,13 +195,57 @@ static bool ValidateCards(const cJSON* cards, std::string& error, bool legacy) {
     return true;
 }
 
+namespace {
+struct Meter {
+    const char* key;
+    const char* label;
+    int icon;
+};
+constexpr Meter meters[] = {{"grid", "Сеть", 4},
+                            {"voltage", "Напряжение", 3},
+                            {"load", "Дом", 5},
+                            {"soc", "Заряд АКБ", 2},
+                            {"battery", "Мощность АКБ", 2},
+                            {"inverter", "Инвертор", 4},
+                            {"runtime", "Автономность", 10},
+                            {"import", "Мощность сети", 4}};
+bool ValidMeters(const cJSON* config) {
+    if (!cJSON_IsObject(config))
+        return false;
+    const cJSON* item;
+    cJSON_ArrayForEach (item, config) {
+        if (!cJSON_IsString(item) || !item->string ||
+            cJSON_GetObjectItemCaseSensitive(config, item->string) != item)
+            return false;
+        std::string id = item->valuestring, key = item->string;
+        if (key == "queue") {
+            if (!sumy::ValidQueue(id))
+                return false;
+            continue;
+        }
+        if (!ValidId(id) || std::none_of(std::begin(meters), std::end(meters),
+                                         [&](auto& m) { return key == m.key; }))
+            return false;
+        if (key == "grid" ? !id.starts_with("binary_sensor.")
+                          : !(id.starts_with("sensor.") || id.starts_with("binary_sensor.")))
+            return false;
+    }
+    return true;
+}
+}  // namespace
+
 bool ValidateDashboard(const cJSON* layout, std::string& error) {
     if (cJSON_IsArray(layout))
         return ValidateCards(layout, error, true);
     auto* pages = cJSON_GetObjectItemCaseSensitive(layout, "pages");
+    auto* power = cJSON_GetObjectItemCaseSensitive(layout, "energy");
+    if (power && !ValidMeters(power)) {
+        error = "Проверьте источники энергии и графика";
+        return false;
+    }
     error = "Нужно от 1 до 8 панелей";
-    if (!cJSON_IsObject(layout) || cJSON_GetArraySize(layout) != 1 || !cJSON_IsArray(pages) ||
-        !pages->child || cJSON_GetArraySize(pages) > 8)
+    if (!cJSON_IsObject(layout) || cJSON_GetArraySize(layout) != (power ? 2 : 1) ||
+        !cJSON_IsArray(pages) || !pages->child || cJSON_GetArraySize(pages) > 8)
         return false;
     const cJSON* page;
     cJSON_ArrayForEach (page, pages) {
@@ -268,11 +314,218 @@ constexpr char kFields[] =
     "{{ [e, (state_attr(e,'friendly_name') or e)|string|truncate(80,true), "
     "states(e)|truncate(48,true)] | to_json }}{% if not loop.last %},{% endif %}{% endfor %}]";
 
+// A separate client keeps HA credentials off the public schedule endpoint.
+bool ReadSumy(const std::string& queue, time_t now, sumy::Schedule& schedule) {
+    auto* network = Board::GetInstance().GetNetwork();
+    if (!network)
+        return false;
+    auto http = network->CreateHttp(0);
+    if (!http)
+        return false;
+    http->SetTimeout(9000);
+    http->SetHeader("Accept", "application/json");
+    http->SetHeader("Accept-Encoding", "identity");
+    http->SetHeader("Content-Type", "application/x-www-form-urlencoded");
+    http->SetContent("cherga=" + queue + "&mobile_v=true");
+    if (!http->Open("POST",
+                    "https://sm.e-svitlo.com.ua/ip_cabinet/restfull_api/improvise/api_main/"
+                    "get_user_disconnections_image_api.json"))
+        return false;
+    auto status = http->GetStatusCode();
+    bool ok = status && *status == 200;
+    std::string body;
+    char buffer[768];
+    while (ok) {
+        auto n = http->Read(buffer, sizeof(buffer));
+        if (!n || *n < 0 || body.size() + *n > 24576) {
+            ok = false;
+            break;
+        }
+        if (!*n)
+            break;
+        body.append(buffer, *n);
+    }
+    http->Close();
+    if (!ok)
+        return false;
+    CJsonUniquePtr data(cJSON_Parse(body.c_str()));
+    return schedule.Parse(data.get(), queue, now);
+}
+
+void LoadSumy(const std::string& queue, time_t now, Timeline& graph, std::vector<Entity>& result) {
+    graph.notice = "Суми · " + queue + " · ";
+    if (std::string(device_clock::GetTimezone()) != "Europe/Kyiv") {
+        graph.notice += "выберите Europe/Kyiv";
+        return;
+    }
+    // The single HA worker owns this bounded cache. Never reuse another queue or day.
+    static std::string cached;
+    static time_t fetched = 0;
+    static sumy::Schedule plan;
+    if (cached != queue || fetched > now || now - fetched >= 300 || fetched < Midnight(now, 0)) {
+        sumy::Schedule fresh;
+        if (!ReadSumy(queue, now, fresh)) {
+            graph.notice += "график недоступен";
+            return;
+        }
+        cached = queue;
+        fetched = now;
+        plan = std::move(fresh);
+    }
+    graph.today = plan.today.outages;
+    graph.tomorrow = plan.tomorrow.outages;
+    graph.notice += !plan.today.published ? "нет плана на сегодня"
+                    : graph.today.empty() ? "сегодня без плановых отключений"
+                                          : "план на сегодня";
+    if (!plan.tomorrow.published)
+        graph.notice += " · завтра нет данных";
+    else if (graph.tomorrow.empty())
+        graph.notice += " · завтра без отключений";
+    int off = -1, on = -1;
+    auto consider = [&](const std::vector<Span>& slots, int offset) {
+        for (auto slot : slots) {
+            int a = offset + slot.start, b = offset + slot.end;
+            if (a > graph.minute && off < 0 &&
+                !(a == 1440 && !graph.today.empty() && graph.today.back().end == 1440))
+                off = a;
+            if (b > graph.minute && on < 0)
+                on = b;
+        }
+    };
+    consider(graph.today, 0);
+    consider(graph.tomorrow, 1440);
+    if (on == 1440 && !graph.tomorrow.empty() && graph.tomorrow.front().start == 0)
+        on += graph.tomorrow.front().end;
+    if (on == 2880 || (on == 1440 && !plan.tomorrow.published))
+        on = -1;
+    auto add = [&](const char* name, int at) {
+        char text[32]{};
+        if (at >= 0)
+            snprintf(text, sizeof(text), "%s%02d:%02d", at >= 1440 ? "Завтра " : "", at / 60 % 24,
+                     at % 60);
+        result.push_back({"", name, at >= 0 ? text : "Нет данных", false, {}, false, 0});
+    };
+    add("Отключение", off);
+    add("Включение", on);
+}
+
+void LoadTimeline(const cJSON* config, Timeline& graph, std::vector<Entity>& result, bool grid_ok) {
+    auto now = time(nullptr);
+    if (now < 1735689600) {
+        graph.notice = "Нет точного времени";
+        return;
+    }
+    graph.minute = Minute(now);
+    std::string queue = Field(config, "queue"), grid = Field(config, "grid");
+    if (!queue.empty())
+        LoadSumy(queue, now, graph, result);
+    else
+        graph.notice = "Выберите очередь в веб-панели HA";
+    if (grid.empty())
+        return;
+    if (!grid_ok) {
+        graph.notice += " · нет связи с HA";
+        return;
+    }
+    std::string body, err;
+    auto path = "/api/history/period/" + Utc(Midnight(now, 0)) + "?filter_entity_id=" + grid +
+                "&end_time=" + Utc(now) + "&minimal_response&no_attributes";
+    if (Request(path, "", &body, &err)) {
+        CJsonUniquePtr data(cJSON_Parse(body.c_str()));
+        if (cJSON_IsArray(data.get()) && cJSON_GetArraySize(data.get()) == 1 &&
+            graph.ParseHistory(cJSON_GetArrayItem(data.get(), 0), now))
+            return;
+    }
+    graph.actual.clear();
+    graph.notice += " · нет истории";
+}
+
+bool Power(Panel& page, const cJSON* config, std::vector<Entity>& result, std::string& error) {
+    bool light = page.view == View::Light;
+
+    page.timeline = {};
+    std::string ids;
+    for (const auto& m : meters) {
+        std::string key = m.key, id = Field(config, m.key);
+        if (id.empty() || (light && key != "grid"))
+            continue;
+        if (!ids.empty())
+            ids += ",";
+        ids += "'" + id + "'";
+        int i = result.size();
+        result.push_back({id, m.label, "", false, {i % 2 * 2, i / 2, 2, 1}, false, m.icon});
+    }
+    if (ids.empty() && !light) {
+        error = "Выберите источники в веб-панели HA";
+        return true;
+    }
+    if (!ids.empty()) {
+        auto rows = Render(
+            "[{% for e in [" + ids +
+                "] %}{{ [e, (states[e].last_changed.isoformat() if e.startswith('binary_sensor.') "
+                "and states(e) in ['on','off'] else (state_attr(e,'unit_of_measurement') or "
+                "''))|string, states(e)] "
+                "| to_json }}{% if not loop.last %},{% endif %}{% endfor %}]",
+            kCards, error, true);
+        if (!rows && light) {
+            result.front().state = "Нет данных";
+            LoadTimeline(config, page.timeline, result, false);
+            error = page.timeline.notice;
+            return true;
+        }
+        if (!rows)
+            return false;
+        error = "Неполный ответ HA";
+        if (cJSON_GetArraySize(rows.get()) != int(result.size()))
+            return false;
+        int i = 0;
+        for (auto& item : result) {
+            auto* row = cJSON_GetArrayItem(rows.get(), i++);
+            if (item.entity_id != cJSON_GetArrayItem(row, 0)->valuestring)
+                return false;
+            std::string unit = cJSON_GetArrayItem(row, 1)->valuestring,
+                        v = cJSON_GetArrayItem(row, 2)->valuestring;
+            if (v.size() > 80 || unit.size() > 40)
+                return false;
+            if (v == "unavailable" || v == "unknown" || v.empty())
+                item.state = "Нет данных";
+            else if (item.entity_id.starts_with("binary_sensor.")) {
+                item.state = v == "on" ? "Есть" : v == "off" ? "Нет" : "Нет данных";
+                if (light && item.entity_id == Field(config, "grid") && (v == "on" || v == "off")) {
+                    auto changed = Instant(unit.c_str());
+                    auto now = time(nullptr);
+                    if (changed && changed <= now) {
+                        tm local{};
+                        localtime_r(&changed, &local);
+                        char buf[24]{};
+                        strftime(buf, sizeof(buf), "%d.%m %H:%M", &local);
+                        page.timeline.grid_since =
+                            std::string(v == "on" ? "Сеть с " : "Нет сети с ") + buf;
+                        if (v == "off") {
+                            auto mins = (now - changed) / 60;
+                            page.timeline.grid_since += " · " + std::to_string(mins / 60) + " ч " +
+                                                        std::to_string(mins % 60) + " мин";
+                        }
+                    }
+                }
+            } else
+                item.state = v + (unit.empty() ? "" : " " + unit);
+        }
+    }
+    if (light)
+        LoadTimeline(config, page.timeline, result, true);
+    error = page.timeline.notice;
+    return true;
+}
+
 bool Update(Panel& panelInfo, const std::string& toggle, std::vector<Entity>& result,
             std::string& error) {
     CJsonUniquePtr layout(cJSON_Parse(panel::PanelStorage::GetInstance().GetHaDashboard().c_str()));
     if (!ValidateDashboard(layout.get(), error))
         return false;
+    if (panelInfo.view != View::Home)
+        return Power(panelInfo, cJSON_GetObjectItemCaseSensitive(layout.get(), "energy"), result,
+                     error);
     auto* cards = layout.get();
     if (auto* pages = cJSON_GetObjectItemCaseSensitive(layout.get(), "pages")) {
         panelInfo.count = cJSON_GetArraySize(pages);
@@ -359,7 +612,8 @@ void Worker(void* arg) {
                 job->toggle.clear();
                 continue;
             }
-            current = job->panel;
+            if (ok)
+                current = std::move(job->panel);
             busy = false;
             if (ok)
                 cache = std::move(entities);
@@ -381,7 +635,9 @@ CJsonUniquePtr Catalog(int offset, std::string& error) {
 void Invalidate() {
     std::lock_guard<std::mutex> lock(cache_mutex);
     ++revision;
+    auto view = current.view;
     current = Panel{};
+    current.view = view;
     cache.clear();
     message.clear();
 }
@@ -399,10 +655,24 @@ void RefreshAsync(const std::string& toggle_id) {
     }
 }
 
+void SelectView(View view) {
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        if (current.view == view)
+            return;
+        current.view = view;
+        current.timeline = {};
+        ++revision;
+        cache.clear();
+        message.clear();
+    }
+    RefreshAsync();
+}
+
 void ChangePanel(int delta) {
     {
         std::lock_guard<std::mutex> lock(cache_mutex);
-        if (current.count < 2)
+        if (current.view != View::Home || current.count < 2)
             return;
         current.index = (current.index + delta + current.count) % current.count;
         current.title = "...";

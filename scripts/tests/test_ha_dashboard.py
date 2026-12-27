@@ -17,7 +17,7 @@ FAKES = r'''
 #include <vector>
 #include "panel/panel_storage.h"
 
-inline std::string dashboard, response, payload;
+inline std::string dashboard, response, payload, schedule, history;
 inline std::vector<std::string> paths;
 inline std::vector<int> statuses;
 inline int pauses=0;
@@ -40,14 +40,24 @@ struct Result {
 struct Board {
     static Board& GetInstance() { static Board b; return b; }
     Board* GetNetwork() { return this; }
-    Board* CreateHttp(int) { return this; }
+    bool auth=false;
+    Board* CreateHttp(int) { auth=false; return this; }
     void SetTimeout(int) {}
     void SetHeader(std::string key, std::string value) {
-        if (key == "Authorization") assert(value == "Bearer test");
+        if (key == "Authorization") {auth=true;assert(value == "Bearer test");}
     }
     void SetContent(std::string value) { payload = value; }
     Result Open(std::string method, std::string url) {
-        assert(method == "POST");
+        if (url.starts_with("https://sm.e-svitlo.com.ua/")) {
+            assert(!auth && method=="POST" && payload=="cherga=3.2&mobile_v=true");
+            response=schedule;
+        } else {
+            assert(auth);
+            if(method=="GET"){
+                assert(url.find("/api/history/period/")!=std::string::npos);
+                response=history;
+            } else assert(method=="POST");
+        }
         paths.push_back(url);
         return {};
     }
@@ -81,6 +91,7 @@ inline void vTaskDelete(void*) {}
 MAIN = r'''
 #include "board.h"
 #include "home_assistant/ha_client.h"
+#include "home_assistant/sumy_schedule.h"
 namespace panel {
 PanelStorage& PanelStorage::GetInstance() { static PanelStorage store; return store; }
 ModuleFlags PanelStorage::GetModules() { return {}; }
@@ -186,6 +197,103 @@ int main() {
     run(job);
     assert(paths.size()==count+4 && pauses==2);
     count=paths.size();
+    assert(!valid(R"({"pages":[{"title":"A","cards":[]}],"energy":{"grid":"sensor.bad"}})"));
+    assert(!valid(R"({"pages":[{"title":"A","cards":[]}],"energy":{"load":"sensor.x'+"}})"));
+    assert(!valid(R"({"pages":[{"title":"A","cards":[]}],"energy":{"queue":"7.1"}})"));
+    assert(!valid(R"({"pages":[{"title":"A","cards":[]}],"energy":{"other":"sensor.x"}})"));
+    dashboard=R"({"pages":[{"title":"A","cards":[]},{"title":"B","cards":[]}],"energy":{"grid":"binary_sensor.grid","soc":"sensor.soc","queue":"3.2"}})";
+    assert(valid(dashboard));
+    ha::SelectView(ha::View::Energy);
+    response=R"([["binary_sensor.grid","","unavailable"],["sensor.soc","%","76"]])";
+    run(job);
+    cards=ha::GetCachedEntities(error,&page);
+    assert(error.empty() && page.view==ha::View::Energy && cards.size()==2);
+    assert(cards[0].state=="Нет данных" && cards[1].state=="76 %" && !cards[0].can_toggle);
+    assert(payload.find("sensor.soc")!=std::string::npos);
+    ha::RefreshAsync();
+    statuses={401};
+    run(job);
+    assert(ha::GetCachedEntities(error).size()==2 && error.find("401")!=std::string::npos);
+    ha::SelectView(ha::View::Light);
+    response="[[\"binary_sensor.grid\",\""+ha::Utc(time(nullptr)-5400)+"\",\"off\"]]";
+    schedule="{}";
+    history=R"([[{"state":"off","last_changed":"2024-01-01T00:00:00Z"}]])";
+    run(job);
+    cards=ha::GetCachedEntities(error,&page);
+    assert(cards.size()==1 && cards[0].state=="Нет" && page.timeline.minute>=0);
+    assert(page.timeline.grid_since.find("1 ч 30 мин")!=std::string::npos);
+
+    assert(error.find("недоступен")!=std::string::npos && paths.back().find("filter_entity_id=binary_sensor.grid")!=std::string::npos);
+    // A broken schedule must not invent an outage or discard the live grid state.
+    response=R"([["binary_sensor.grid","","on"]])";
+    schedule=R"([{"start":"bad","end":"bad"}])";
+    history="[]";
+    ha::RefreshAsync();
+    run(job);
+    cards=ha::GetCachedEntities(error,&page);
+    assert(cards.size()==1 && cards[0].state=="Есть" && page.timeline.today.empty());
+    assert(page.timeline.actual.empty() && error.find("недоступен")!=std::string::npos);
+    assert(page.timeline.grid_since.empty());
+    // A selected queue still works when HA is offline. Cache only the public plan.
+    char date[20]{};
+    time_t today=time(nullptr);
+    tm local{};
+    localtime_r(&today,&local);
+    strftime(date,sizeof(date),"%d.%m.%Y",&local);
+    schedule=std::string(R"({"data":{"date_today":")")+date+R"(","cherga_n":"3.2","no_data":false,
+        "gpv_schedule":[{"start_time":"01:00","end_time":"01:30","status":1}]}})";
+    statuses={401};
+    ha::RefreshAsync();
+    run(job);
+    cards=ha::GetCachedEntities(error,&page);
+    assert(cards.size()==3 && cards[0].state=="Нет данных");
+    assert(page.timeline.today.size()==1 && page.timeline.today[0].start==60);
+    assert(error.find("3.2")!=std::string::npos && error.find("нет связи")!=std::string::npos);
+    count=paths.size();
+    response=R"([["binary_sensor.grid","","on"]])";
+    history=R"([[{"state":"on","last_changed":"2024-01-01T00:00:00Z"}]])";
+    ha::RefreshAsync();
+    run(job);
+    cards=ha::GetCachedEntities(error,&page);
+    assert(paths.size()==count+2 && cards.size()==3 && cards[0].state=="Есть");
+    assert(page.timeline.today.size()==1 && page.timeline.today[0].end==90);
+    ha::SelectView(ha::View::Home);
+    run(job);
+    assert(ha::GetCachedEntities(error,&page).empty() && page.index==1 && page.title=="B");
+    ha::SelectView(ha::View::Energy);
+    ha::SelectView(ha::View::Home);
+    response=R"([["binary_sensor.grid","","on"],["sensor.soc","%","70"]])";
+    run(job);
+    assert(ha::GetCachedEntities(error,&page).empty() && page.view==ha::View::Home);
+    setenv("TZ","EET-2EEST,M3.5.0/3,M10.5.0/4",1);
+    tzset();
+    auto now=ha::Instant("2026-12-27T07:00:00+02:00");
+    assert(now==ha::Instant("2026-12-27T05:00:00.123456Z") && now>0);
+    assert(!ha::Instant("2026-02-30T00:00:00Z"));
+    ha::Timeline graph;
+    assert(ha::sumy::ValidQueue("1.1") && ha::sumy::ValidQueue("6.2"));
+    assert(!ha::sumy::ValidQueue("3.0") && !ha::sumy::ValidQueue("3.2&test"));
+    CJsonUniquePtr plan(cJSON_Parse(R"({"data":{"date_today":"27.12.2026","cherga_n":"3.2","no_data":false,
+      "gpv_schedule":[{"start_time":"17:00","end_time":"18:00","status":3},
+                      {"start_time":"18:00","end_time":"18:30","status":1}],
+      "lst_time_disc":[{"start_time":"18:00","end_time":"20:00"},{"start_time":"23:30","end_time":"00:00"}],
+      "dict_tom":{"date_today":"28.12.2026","no_data":true}}})"));
+    ha::sumy::Schedule parsed;
+    assert(parsed.Parse(plan.get(),"3.2",now));
+    assert(parsed.today.published && !parsed.tomorrow.published);
+    const auto& bars=parsed.today.outages;
+    assert(bars.size()==2 && bars[0].start==1080 && bars[0].end==1200);
+    assert(bars[1].start==1410 && bars[1].end==1440);
+    assert(!ha::sumy::Schedule{}.Parse(plan.get(),"3.1",now));
+    assert(!ha::sumy::Schedule{}.Parse(plan.get(),"3.2",now+86400));
+    assert(ha::sumy::Clock("24:01")==-1 && ha::sumy::Clock("23:60")==-1);
+    CJsonUniquePtr events(cJSON_Parse(R"([{"state":"on","last_changed":"2026-12-26T22:00:00Z"},
+        {"state":"unavailable","last_changed":"2026-12-26T23:00:00Z"},
+        {"state":"off","last_changed":"2026-12-27T01:00:00Z"}])"));
+    assert(graph.ParseHistory(events.get(),now));
+    assert(graph.actual.size()==2 && graph.actual[0].powered && graph.actual[0].end==60);
+    assert(!graph.actual[1].powered && graph.actual[1].start==180 && graph.actual[1].end==420);
+    count=paths.size();
     dashboard = "[]";
     ha::Invalidate();
     ha::RefreshAsync();
@@ -203,6 +311,7 @@ class TestDashboard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             (directory / "freertos").mkdir()
+            (directory / "device_clock.h").write_text('namespace device_clock { inline const char* GetTimezone(){return "Europe/Kyiv";} }')
             for header in ["freertos/FreeRTOS.h", "freertos/task.h", "http.h",
                            "network_interface.h", "system_info.h"]:
                 (directory / header).touch()

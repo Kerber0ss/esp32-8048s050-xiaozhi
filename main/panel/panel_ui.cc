@@ -271,6 +271,16 @@ button.btn:disabled{opacity:.5;cursor:default}
       </div>
       <div id="ha-edit"></div>
     </div>
+    <details style="margin:16px 0">
+      <summary>Энергия и Світло · источники HA</summary>
+      <p class="hint">Загрузите каталог или введите entity_id. Для сети выберите binary_sensor, где on означает наличие питания. Пустые поля можно пропустить.</p>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,365px),1fr))" id="ha-power"></div><datalist id="power-sources"></datalist>
+      <label style="margin-top:14px">Світло · очередь почасовых отключений
+        <select id="ha-queue" disabled><option value="">Не выбрана</option></select>
+      </label>
+      <p class="hint">График по очереди загружается напрямую из E-Svitlo Сумы. Установите часовой пояс Europe/Kyiv. Полоса «Факт» берётся из истории датчика сети HA.</p>
+      <p class="hint">Изменения сохраняются вместе с дашбордом. Мощность АКБ отображается со знаком из HA.</p>
+    </details>
     <div class="row between"><span class="hint" id="ha-bytes"></span><span class="hint">4 × 5 ячеек на панель</span></div>
     <div class="row" style="margin-top:12px">
       <button class="btn" id="ha-apply" disabled>Сохранить дашборд</button>
@@ -830,7 +840,47 @@ function haButton(row, label, disabled, action) {
 let haPages = [], pageIndex = 0, selected = 0;
 const haSnapshot = new Map();
 const isButton = id => /^(button|input_button)\./.test(id);
-const serializeHa = () => JSON.stringify({pages:haPages});
+let haPower = {};
+const powerLabels = {grid:'Наличие сети',voltage:'Напряжение сети',load:'Потребление дома',
+  soc:'Заряд АКБ',battery:'Мощность АКБ',inverter:'Инвертор',runtime:'Автономность',
+  import:'Мощность сети'};
+const queueSelect=$('ha-queue');
+for(let n=1;n<=6;n++)for(const part of [1,2]){
+  const queue=n+'.'+part;
+  queueSelect.add(new Option(queue,queue));
+}
+queueSelect.onchange=()=>{
+  if(queueSelect.value)haPower.queue=queueSelect.value;
+  else delete haPower.queue;
+  haDirty();
+};
+function drawPower() {
+  queueSelect.value=haPower.queue||'';
+  queueSelect.disabled=haSaving || haSaved===null;
+  const root=$('ha-power');
+  root.replaceChildren();
+  for (const [key,label] of Object.entries(powerLabels)) {
+    const input=haNode(haNode(root,'label','',label),'input','');
+    input.setAttribute('list','power-sources');
+    input.placeholder=key==='grid'?'binary_sensor.…':'sensor.…';
+    input.value=haPower[key]||'';
+    input.disabled=haSaving || haSaved===null;
+    input.oninput=()=>{
+      const id=input.value.trim();
+      if(id) haPower[key]=id; else delete haPower[key];
+      haDirty();
+    };
+  }
+}
+function powerOptions(){
+  const list=$('power-sources');
+  list.replaceChildren();
+  for(const [id,row] of haCatalog) if(/^(sensor|binary_sensor)\./.test(id)){
+    const option=haNode(list,'option','');
+    option.value=id;option.label=row[1];
+  }
+}
+const serializeHa = () => JSON.stringify({pages:haPages,...(Object.keys(haPower).length?{energy:haPower}:{})});
 function unpackHa(data) {
   if (!Array.isArray(data)) return data.pages;
   return [{title:'Дом', cards:data.map((c,i) => ({...c, box:data.length > 5 ?
@@ -1083,7 +1133,7 @@ function drawHaCatalog() {
 }
 function clearHaCatalog() {
   ++haGeneration;
-  haCatalog.clear();
+  haCatalog.clear(); powerOptions();
   haLoading = $('ha-fetch').disabled = false;
   $('ha-found').textContent = 'Загрузите список с сохранёнными настройками.';
   drawHaCatalog();
@@ -1112,21 +1162,21 @@ $('ha-fetch').onclick = async () => {
   } finally {
     if (version === haGeneration) {
       haLoading = $('ha-fetch').disabled = false;
-      drawHaCatalog();
+      powerOptions(); drawHaCatalog();
     }
   }
 };
-$('ha-undo').onclick = () => { haPages = JSON.parse(haSaved).pages; showPanel(Math.min(pageIndex,haPages.length-1)); };
+$('ha-undo').onclick = () => { haPages = JSON.parse(haSaved).pages; haPower=JSON.parse(haSaved).energy||{}; drawPower(); showPanel(Math.min(pageIndex,haPages.length-1)); };
 $('ha-apply').onclick = async () => {
-  haSaving = true;
+  haSaving = true; drawPower();
   drawHaCards();
   try {
-    const saved = await api('PUT', haPath + '/dashboard', {pages:haPages});
-    haPages = saved.pages;
+    const saved = await api('PUT', haPath + '/dashboard', JSON.parse(serializeHa()));
+    haPages = saved.pages; haPower=saved.energy||{};
     haSaved = serializeHa();
     showToast('Дашборд сохранён на плате');
   } catch (e) { showToast(e.message, true); }
-  finally { haSaving = false; drawHaCards(); }
+  finally { haSaving = false; drawPower(); drawHaCards(); }
 };
 
 async function loadHa() {
@@ -1135,9 +1185,9 @@ async function loadHa() {
     if (haSaved === null) {
       const cards = await api('GET', haPath + '/dashboard');
       if (haSaved === null) {
-        haPages = unpackHa(cards);
+        haPages = unpackHa(cards); haPower=cards.energy||{};
         haSaved = serializeHa();
-        previewHa();
+        drawPower(); previewHa();
         drawHaCards();
       }
     }

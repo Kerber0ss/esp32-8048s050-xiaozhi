@@ -2,13 +2,17 @@
 
 #include <string>
 #include <vector>
-#include "cjson_utils.h"
+#include "power_timeline.h"
 
 namespace ha {
 struct Box {
     int x = 0, y = 0, w = 4, h = 1;
 };
+enum class View { Home, Energy, Light };
+void SelectView(View view);
 struct Panel {
+    View view = View::Home;
+    Timeline timeline;
     int index = 0, count = 1;
     std::string title = "Дом";
 };
