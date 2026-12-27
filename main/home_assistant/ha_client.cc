@@ -52,7 +52,7 @@ bool IsToggleable(const std::string& entity_id) {
 }
 
 bool Request(const std::string& path, const std::string& body, std::string* response,
-             std::string* error) {
+             std::string* error, bool* retry = nullptr) {
     auto& store = panel::PanelStorage::GetInstance();
     std::string token, url;
     auto config = store.GetHomeAssistant(&token);
@@ -72,7 +72,16 @@ bool Request(const std::string& path, const std::string& body, std::string* resp
         *error = "не удалось создать HTTP-клиент";
         return false;
     }
-    http->SetTimeout(kHttpTimeoutMs);
+    // Only the background dashboard reader gets the longer timeout.
+    http->SetTimeout(retry ? 12000 : kHttpTimeoutMs);
+    auto transient = [&](const NetworkError& reason) {
+        if (retry && reason.code != NetworkErrc::InvalidArgument &&
+            reason.code != NetworkErrc::AuthRejected && reason.code != NetworkErrc::TlsFailed)
+            *retry = true;
+        *error = reason.code == NetworkErrc::Timeout ? "HA не ответил вовремя"
+                                                     : std::string("Сеть HA: ") + reason.Name();
+        return false;
+    };
     http->SetHeader("Authorization", "Bearer " + token);
     http->SetHeader("Content-Type", "application/json");
     http->SetHeader("Accept", "*/*");
@@ -82,24 +91,28 @@ bool Request(const std::string& path, const std::string& body, std::string* resp
     }
     auto opened = http->Open("POST", url);
     if (!opened) {
-        *error = std::string("сеть: ") + opened.error().Name();
-        return false;
+        return transient(opened.error());
     }
     auto status = http->GetStatusCode();
     if (!status) {
         http->Close();
-        *error = "не удалось получить HTTP-ответ";
-        return false;
+        return transient(status.error());
     }
     if (*status < 200 || *status >= 300) {
         http->Close();
+        if (retry && (*status == 408 || *status == 502 || *status == 503 || *status == 504))
+            *retry = true;
         *error = "HTTP " + std::to_string(*status);
         return false;
     }
     char chunk[768];
     while (response) {
         auto n = http->Read(chunk, sizeof(chunk));
-        if (!n || *n < 0 || response->size() + *n > 65536) {
+        if (!n) {
+            http->Close();
+            return transient(n.error());
+        }
+        if (*n < 0 || response->size() + *n > 65536) {
             http->Close();
             *error = "Ошибка чтения или слишком большой ответ HA";
             return false;
@@ -207,7 +220,8 @@ bool ValidateDashboard(const cJSON* layout, std::string& error) {
 namespace {
 // Project just the fields the terminal needs on HA. A full /api/states
 // response including attributes and histories can exceed the board's RAM.
-CJsonUniquePtr Render(const std::string& source, int limit, std::string& error) {
+CJsonUniquePtr Render(const std::string& source, int limit, std::string& error,
+                      bool dashboard = false) {
     CJsonUniquePtr request(cJSON_CreateObject());
     if (!request || !cJSON_AddStringToObject(request.get(), "template", source.c_str())) {
         error = "Недостаточно памяти";
@@ -219,8 +233,18 @@ CJsonUniquePtr Render(const std::string& source, int limit, std::string& error) 
         error = "Недостаточно памяти";
         return {};
     }
-    if (!Request("/api/template", json.get(), &reply, &error))
-        return {};
+    // Retry only this read-only template, never the preceding service action
+    // or the catalog request running on the panel server.
+    for (int attempt = 0;; ++attempt) {
+        bool retry = false;
+        reply.clear();
+        error.clear();
+        if (Request("/api/template", json.get(), &reply, &error, dashboard ? &retry : nullptr))
+            break;
+        if (!retry || attempt != 0)
+            return {};
+        vTaskDelay(pdMS_TO_TICKS(800));
+    }
     CJsonUniquePtr rows(cJSON_Parse(reply.c_str()));
     if (!cJSON_IsArray(rows.get()) || cJSON_GetArraySize(rows.get()) > limit) {
         error = "Некорректный ответ HA";
@@ -282,7 +306,7 @@ bool Update(Panel& panelInfo, const std::string& toggle, std::vector<Entity>& re
                      "{\"entity_id\":\"" + toggle + "\"}", nullptr, &error))
             return false;
     }
-    auto rows = Render("[{% for e in [" + ids + "] %}" + kFields, kCards, error);
+    auto rows = Render("[{% for e in [" + ids + "] %}" + kFields, kCards, error, true);
     if (!rows)
         return false;
     if (cJSON_GetArraySize(rows.get()) != cJSON_GetArraySize(cards)) {
@@ -339,7 +363,7 @@ void Worker(void* arg) {
             busy = false;
             if (ok)
                 cache = std::move(entities);
-            message = error;
+            message = !ok && !cache.empty() ? "Старые данные. " + error : error;
             break;
         }
     }

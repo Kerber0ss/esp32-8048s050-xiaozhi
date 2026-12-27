@@ -161,7 +161,9 @@ does not expose the pairing code; it is shown on the device display only
 
 The station requests the [official NEPTUN API](https://neptun.in.ua/developers)
 directly over HTTPS. The alerts and threats feeds are read sequentially in
-one background worker. Each feed has a separate validity window. A failed
+one background worker with TLS connection reuse. Each feed is published
+independently and has a separate validity window. The lower-right refresh
+button coalesces requests during the five-second cooldown. A failed
 request must never turn an unavailable alert status into an all-clear.
 No HA credentials, proxy or local endpoint header are required. Existing
 district selections continue to use the stored oblast and raion keys.

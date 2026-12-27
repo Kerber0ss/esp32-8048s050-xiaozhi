@@ -2156,6 +2156,14 @@ private:
     lv_obj_t *page_radar_ = nullptr, *map_canvas_ = nullptr, *radar_status_ = nullptr,
              *radar_duration_ = nullptr, *radar_name_ = nullptr, *radar_time_ = nullptr;
     lv_obj_t* radar_values_[6]{};
+    lv_obj_t* radar_refresh_ = nullptr;
+    bool radar_busy_ = false;
+
+    static void OnRadarRefresh(lv_event_t* event) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(event));
+        if (self && self->page_index_ == 4 && !self->radar_busy_)
+            self->RefreshRadarLocked(true);
+    }
     int radar_minutes_ = -1;
     uint16_t* map_pixels_ = nullptr;
     radar::Frame radar_frame_{};
@@ -2181,7 +2189,10 @@ private:
             lv_label_set_long_mode(radar_name_, LV_LABEL_LONG_DOT);
         }
         radar_time_ = label("", 398, 385, kMutedHex);
-        label("neptun.in.ua", 574, 385, kMutedHex);
+        radar_refresh_ = MakeIconButton(page_radar_, "Обновить", 116, 44, kPanelAltHex, kAccentHex,
+                                        OnRadarRefresh, 0, BodyFont());
+        if (radar_refresh_)
+            lv_obj_set_pos(radar_refresh_, 568, 366);
         radar_status_ = label("", 568, 10, kTextHex);
         if (radar_status_) {
             lv_obj_set_width(radar_status_, 116);
@@ -2217,7 +2228,7 @@ private:
             lv_label_set_text_fmt(radar_duration_, "%d ч %02d мин", minutes / 60, minutes % 60);
     }
 
-    void RefreshRadarLocked() {
+    void RefreshRadarLocked(bool force = false) {
         if (!page_radar_ || !radar_status_ || !radar_duration_ || !radar_name_ || !radar_time_)
             return;
         bool initial = !map_canvas_;
@@ -2236,14 +2247,24 @@ private:
                                  LV_COLOR_FORMAT_RGB565);
             lv_obj_set_pos(map_canvas_, 5, 4);
         }
-        radar::Poll(&radar_frame_, initial);
+        const bool busy = radar::Poll(&radar_frame_, initial || force);
+        if (radar_refresh_ && busy != radar_busy_) {
+            radar_busy_ = busy;
+            auto* label = lv_obj_get_child(radar_refresh_, 0);
+            if (label)
+                lv_label_set_text(label, busy ? "Загрузка…" : "Обновить");
+            if (busy)
+                lv_obj_add_state(radar_refresh_, LV_STATE_DISABLED);
+            else
+                lv_obj_remove_state(radar_refresh_, LV_STATE_DISABLED);
+        }
         const auto& data = radar_frame_.data;
         const auto now = esp_timer_get_time() / 1000;
         auto age = now - radar_frame_.received;
         bool alerts = data.valid && age < data.alerts_ms;
         bool targets = data.valid && age < data.targets_ms;
-        const bool expired =
-            data.valid && ((!alerts && data.alerts_ms > 0) || (!targets && data.targets_ms > 0));
+        const bool expired = data.valid && !alerts && !targets &&
+                             ((!alerts && data.alerts_ms > 0) || (!targets && data.targets_ms > 0));
         const bool preview = radar_preview_.Show(initial, radar_frame_.serial, now, age, expired);
         bool warning = !preview && alerts && data.level >= radar::Level::Yellow;
         RadarDurationLocked(
@@ -2258,12 +2279,13 @@ private:
         radar::Paint(map_pixels_, data, alerts || (preview && data.alerts_ms > 0),
                      targets || (preview && data.targets_ms > 0));
         lv_obj_invalidate(map_canvas_);
-        bool waiting = !radar_frame_.received;
+        bool waiting = !radar_frame_.received && !radar_frame_.failed;
         bool known = !preview && alerts && data.level != radar::Level::Unknown;
         bool red = warning && data.level == radar::Level::Red;
-        const char* status = preview          ? "Архив"
-                             : waiting        ? "Загрузка..."
-                             : !data.valid    ? "Нет связи"
+        const char* status = preview   ? "Архив"
+                             : waiting ? "Загрузка..."
+                             : (!data.valid || (radar_frame_.failed && !alerts && !targets))
+                                 ? "Нет связи"
                              : !data.district ? "Нет района"
                              : !known         ? "Нет данных"
                              : red            ? "Красный"

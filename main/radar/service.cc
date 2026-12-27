@@ -21,21 +21,15 @@ unsigned revision = 0;
 
 int64_t millisNow() { return esp_timer_get_time() / 1000; }
 
-bool Fetch(Feed feed, Snapshot& out) {
+bool Fetch(Http& http, Feed feed, Snapshot& out) {
     const char* url = feed == Feed::Alerts ? "https://neptun.in.ua/api/v1/alerts"
                                            : "https://neptun.in.ua/api/v1/threats";
-    auto net = Board::GetInstance().GetNetwork();
-    if (!net)
+    http.SetTimeout(12000);
+    http.SetHeader("Accept", "application/json");
+    http.SetHeader("Accept-Encoding", "identity");
+    if (!http.Open("GET", url))
         return false;
-    auto http = net->CreateHttp(0);
-    if (!http)
-        return false;
-    http->SetTimeout(6000);
-    http->SetHeader("Accept", "application/json");
-    http->SetHeader("Accept-Encoding", "identity");
-    if (!http->Open("GET", url))
-        return false;
-    auto status = http->GetStatusCode();
+    auto status = http.GetStatusCode();
     ESP_LOGI("Radar", "NEPTUN %s HTTP %d", feed == Feed::Alerts ? "alerts" : "threats",
              status ? int(*status) : 0);
     constexpr size_t limit = 256 * 1024;
@@ -44,19 +38,17 @@ bool Fetch(Feed feed, Snapshot& out) {
             static_cast<char*>(heap_caps_malloc(limit, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
             heap_caps_free);
         size_t length = 0;
-        auto until = millisNow() + 8000;
+        auto until = millisNow() + 16000;
         while (body && length < limit && millisNow() < until) {
-            auto n = http->Read(body.get() + length, std::min<size_t>(2048, limit - length));
+            auto n = http.Read(body.get() + length, std::min<size_t>(2048, limit - length));
             if (!n || *n < 0)
                 break;
             if (!*n) {
-                http->Close();
                 return Parse(feed, {body.get(), length}, out, time(nullptr));
             }
             length += *n;
         }
     }
-    http->Close();
     return false;
 }
 void Worker(void* arg) {
@@ -65,23 +57,30 @@ void Worker(void* arg) {
         std::unique_ptr<Snapshot> data(new (std::nothrow) Snapshot{});
         if (data)
             data->district = AreaIndex(panel::PanelStorage::GetInstance().GetRadarDistrict());
-        bool alerts = data && Fetch(Feed::Alerts, *data);
-        auto received = millisNow();
-        bool targets = data && Fetch(Feed::Threats, *data);
-        if (alerts)
-            data->alerts_ms = std::max<int64_t>(0, data->alerts_ms - (millisNow() - received));
-        bool ok = alerts || targets;
-        const bool fresh = ok && (data->alerts_ms || data->targets_ms);
-        ESP_LOGI("Radar", "Refresh %s", fresh ? "OK" : "unavailable");
+        auto* net = Board::GetInstance().GetNetwork();
+        auto http = net ? net->CreateHttp(0) : nullptr;
+        bool ok = false;
+        if (data && http) {
+            // Reuse one TLS session, never run two downloads in parallel.
+            http->SetKeepAlive(true);
+            for (auto feed : {Feed::Alerts, Feed::Threats}) {
+                if (!Fetch(*http, feed, *data)) {
+                    http->Close();
+                    continue;
+                }
+                std::lock_guard<std::mutex> lock(guard);
+                if (version != revision)
+                    break;
+                cache.Publish(feed, *data, millisNow());
+                ok = true;
+            }
+            http->Close();
+        }
+        ESP_LOGI("Radar", "Refresh %s", ok ? "OK" : "unavailable");
         std::lock_guard<std::mutex> lock(guard);
-        schedule.Finish(millisNow(), fresh);
-        if (version == revision) {
-            cache.received = millisNow();
-            if (ok)
-                cache.data = *data;
-            else
-                cache.data.valid = false;
-            ++cache.serial;
+        schedule.Finish(millisNow(), ok);
+        if (version == revision && !ok) {
+            cache.Fail();
         }
     }
     vTaskDelete(nullptr);
@@ -91,24 +90,25 @@ void DistrictChanged(int district) {
     std::lock_guard<std::mutex> lock(guard);
     ++revision;
     ++cache.serial;
+    cache.failed = false;
     cache.data.valid = false;
+    cache.data.alerts_ms = cache.data.targets_ms = 0;
     cache.data.district = district;
     cache.received = 0;
     schedule.Invalidate();
 }
-void Poll(Frame* frame, bool opening) {
+bool Poll(Frame* frame, bool force) {
     std::lock_guard<std::mutex> lock(guard);
     auto now = millisNow();
-    if (schedule.Begin(now, frame != nullptr, opening)) {
+    if (schedule.Begin(now, frame != nullptr, force)) {
         auto* arg = reinterpret_cast<void*>(static_cast<uintptr_t>(revision));
         if (xTaskCreate(Worker, "radar", 12288, arg, 1, nullptr) != pdPASS) {
             schedule.Finish(now, false);
-            cache.data.valid = false;
-            cache.received = now;
-            ++cache.serial;
+            cache.Fail();
         }
     }
     if (frame && frame->serial != cache.serial)
         *frame = cache;
+    return schedule.busy || schedule.pending;
 }
 }  // namespace radar

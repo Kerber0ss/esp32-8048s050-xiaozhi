@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 TEST = r'''
 #include <cassert>
-#include "radar/refresh.h"
+#include "radar/service.h"
 
 int main() {
     radar::RefreshSchedule s;
@@ -34,6 +34,35 @@ int main() {
     s.Finish(179000, false);
     assert(!s.Begin(210000, false, false));       // even errors respect background cadence
     assert(s.Begin(298000, false, false));
+
+    // One tap queues one request during cooldown. Taps during a fetch join it.
+    radar::RefreshSchedule manual;
+    assert(manual.Begin(0,true,false));
+    manual.Finish(1000,false);
+    assert(!manual.Begin(1500,true,true) && manual.pending);
+    assert(!manual.Begin(2500,true,true));
+    assert(manual.Begin(6000,true,false) && !manual.pending);
+    assert(!manual.Begin(6500,true,true) && !manual.pending);
+    manual.Finish(7000,true);
+    assert(!manual.Begin(12000,true,false));
+    assert(manual.Begin(12001,true,true));
+
+    radar::Frame cache;
+    radar::Snapshot alerts,targets;
+    alerts.alerts_ms=30000;
+    alerts.level=radar::Level::Red;
+    targets.targets_ms=22000;
+    targets.total=7;
+    cache.Publish(radar::Feed::Alerts,alerts,1000);
+    assert(cache.data.valid && cache.data.level==radar::Level::Red && !cache.data.targets_ms);
+    cache.Publish(radar::Feed::Threats,targets,9000);
+    assert(cache.data.alerts_ms==22000 && cache.data.total==7);
+    cache.Fail();
+    assert(cache.failed && cache.received==9000);
+    cache.Publish(radar::Feed::Alerts,alerts,20000);
+    assert(!cache.failed && cache.data.targets_ms==11000);
+    cache.Publish(radar::Feed::Alerts,alerts,32000);
+    assert(cache.data.targets_ms==0 && cache.data.alerts_ms==30000);
 
     radar::OpeningPreview p;
     assert(!p.Show(true, 1, 10000, 10000, false));

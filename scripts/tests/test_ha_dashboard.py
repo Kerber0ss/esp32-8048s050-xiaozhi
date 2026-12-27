@@ -19,9 +19,22 @@ FAKES = r'''
 
 inline std::string dashboard, response, payload;
 inline std::vector<std::string> paths;
+inline std::vector<int> statuses;
+inline int pauses=0;
+inline void vTaskDelay(int ticks){assert(ticks==800);++pauses;}
+inline int pdMS_TO_TICKS(int ms){return ms;}
+enum class NetworkErrc {Timeout, InvalidArgument, AuthRejected, TlsFailed};
+struct NetworkError {
+    NetworkErrc code=NetworkErrc::Timeout;
+    const char* Name() const {return "timeout";}
+};
+struct Number : std::optional<int> {
+    using std::optional<int>::optional;
+    NetworkError error() const {return {};}
+};
 struct Result {
     explicit operator bool() const { return true; }
-    Result error() const { return {}; }
+    NetworkError error() const { return {}; }
     const char* Name() const { return "error"; }
 };
 struct Board {
@@ -38,8 +51,14 @@ struct Board {
         paths.push_back(url);
         return {};
     }
-    std::optional<int> GetStatusCode() { return 200; }
-    std::optional<int> Read(char* buffer, size_t count) {
+    Number GetStatusCode() {
+        if(statuses.empty())return 200;
+        int code=statuses.front();
+        statuses.erase(statuses.begin());
+        if(code==0)return {};
+        return code;
+    }
+    Number Read(char* buffer, size_t count) {
         auto n = std::min(count, std::min(size_t(9), response.size()));
         memcpy(buffer, response.data(), n);
         response.erase(0, n);
@@ -143,6 +162,30 @@ int main() {
     assert(paths[paths.size()-2]=="http://ha.local:8123/api/services/input_button/press");
     assert(payload.find("button.lamp")==std::string::npos);
     count=paths.size();
+    // A successful press followed by a lost read must never replay the press.
+    statuses={200,0,200};
+    response=R"([["input_button.test","Test","unknown"]])";
+    ha::RefreshAsync("input_button.test");
+    run(job);
+    assert(paths.size()==count+3 && pauses==1 && statuses.empty());
+    assert(paths[count].find("/press")!=std::string::npos);
+    assert(paths[count+1]==paths[count+2] && paths.back().find("/template")!=std::string::npos);
+    assert(ha::GetCachedEntities(error).size()==1 && error.empty());
+    count=paths.size();
+    statuses={0};
+    ha::RefreshAsync("input_button.test");
+    run(job);
+    assert(paths.size()==count+1 && pauses==1);
+    statuses={503,0};
+    ha::RefreshAsync();
+    run(job);
+    assert(ha::GetCachedEntities(error).size()==1 && error.find("Старые данные")!=std::string::npos);
+    assert(paths.size()==count+3 && pauses==2);
+    statuses={401};
+    ha::RefreshAsync();
+    run(job);
+    assert(paths.size()==count+4 && pauses==2);
+    count=paths.size();
     dashboard = "[]";
     ha::Invalidate();
     ha::RefreshAsync();
@@ -166,7 +209,7 @@ class TestDashboard(unittest.TestCase):
             (directory / "board.h").write_text(FAKES)
             (directory / "test.cc").write_text(MAIN)
             subprocess.run(["cc", "-c", cjson / "cJSON.c", "-o", "json.o"], cwd=tmp, check=True)
-            subprocess.run(["c++", "-std=c++17", "-I.", f"-I{ROOT / 'main'}", f"-I{cjson}",
+            subprocess.run(["c++", "-std=c++20", "-I.", f"-I{ROOT / 'main'}", f"-I{cjson}",
                             ROOT / "main/home_assistant/ha_client.cc",
                             ROOT / "main/panel/panel_validation.cc",
                             "test.cc", "json.o", "-o", "test"], cwd=tmp, check=True)
