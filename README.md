@@ -1,62 +1,67 @@
-# ESP32-8048S050C Voice Terminal
+# Sunton ESP32-8048S050C Voice Terminal
 
-Personal firmware for the 5-inch Sunton ESP32-8048S050C touchscreen board, built on the XiaoZhi ESP32 voice assistant.
+<img src="main/boards/sunton/esp32-8048s050c/avatar/emotions/sunton_emotion_happy.jpg" alt="Built-in robot avatar" width="140" align="right">
 
-## About
+A [XiaoZhi](https://github.com/78/xiaozhi-esp32) voice assistant, Home Assistant dashboard and internet radio for the **5-inch Sunton ESP32-8048S050C**. Start a conversation with a wake word or tap the robot. Use the side buttons to open radio, home controls, the alert map or settings.
 
-The project turns the board into a voice terminal: speak to it, see the recognized speech on the screen, and get a spoken reply with text. It is developed for one specific board, the Sunton ESP32-8048S050C (ESP32-S3).
+[Download firmware](https://github.com/Kerber0ss/esp32-8048s050-xiaozhi/releases/latest) · [Board and wiring](main/boards/sunton/esp32-8048s050c/README.md) · [Documentation](doc/README.md)
+
+## Choose a firmware image
+
+For a new installation, download **[v2.6.0 standard voice firmware](https://github.com/Kerber0ss/esp32-8048s050-xiaozhi/releases/download/v2.6.0/v2.6.0_sunton-esp32-8048s050c-voice.zip)**. The [release page](https://github.com/Kerber0ss/esp32-8048s050-xiaozhi/releases/tag/v2.6.0) also includes alternate builds, diagnostics and SHA-256 checksums.
+
+| ZIP suffix | Use it for |
+| --- | --- |
+| `voice` | Standard 16 MiB layout with the complete assistant and local web panel |
+| `voice-avatar-storage` | Boards that already use the layout with a reserved 512 KiB avatar partition |
+| `diag` | Display, touch, brightness and Wi-Fi scan checks |
+| `speaker-test` | A short test tone on the NS4168 speaker output |
+| `mic-test` | A three-second INMP441 recording with signal and clipping measurements |
+
+Both voice profiles include the same built-in face and expressions. The extra partition does not enable avatar uploads. The locale suffix on a download identifies the XiaoZhi language pack. Some custom touchscreen controls and the local web panel have fixed labels.
+
+## First installation
+
+**A full image overwrites Wi-Fi credentials, pairing and saved settings.** Back up anything you need before flashing. Use this procedure for a fresh installation on an ESP32-S3 N16R8 board with GT911 touch.
+
+1. Check the [board wiring](main/boards/sunton/esp32-8048s050c/README.md#optional-inmp441-microphone-test). Remove the microSD card. Connect the board by USB and close any serial monitor.
+2. Extract `merged-binary.bin` from one firmware ZIP. Verify the ZIP against `SHA256SUMS` before flashing.
+3. In an activated ESP-IDF 6.1 environment, replace `PORT` with the board's serial port and run the following command from the extraction directory.
+
+```sh
+python -m esptool --chip esp32s3 --port PORT write-flash 0x0 merged-binary.bin
+```
+
+4. Join the board's `Xiaozhi-XXXX` Wi-Fi network and open `http://192.168.4.1/`. Select a 2.4 GHz network. Follow the pairing instructions on the display.
+5. Find the board's IP in its settings, the router's DHCP list or the 115200-baud serial log. Open `http://<board-ip>/` on the same trusted network. Keep the local HTTP panel off the public internet.
+
+## Daily use
+
+- **Voice and clock.** The clock appears after time synchronization. Tap the portrait to talk or interrupt an answer. A connection error clears after two seconds, and you can retry sooner.
+- **Home Assistant.** Enter your server URL and a long-lived access token in the web panel. Load the catalog, select entities and arrange tiles on named pages. The browser holds the catalog. The board saves only your layout and polls the active page. Supported controls include switches, lights, fans and buttons.
+- **Radio and weather.** Search for stations, save favorites and choose a stream when alternatives exist. Set the weather location in the panel.
+- **Alert map.** The board reads [NEPTUN](https://neptun.in.ua/developers) directly. Select an oblast and district in the panel. The map refreshes in the background, more often while open, and on demand. Data may be delayed or incomplete. Follow official air-raid alerts.
+- **Settings.** Change Wi-Fi, brightness, volume and the display theme on the device. Configure dark hours and idle brightness independently in the panel. Both timers start disabled. The browser theme is separate.
+
+**MP3 playback is disabled.** The second radio page is a preview. The microphone and microSD interface share GPIO11–13 on the current hardware.
 
 ## Hardware
 
-- **Board:** Sunton ESP32-8048S050C, ESP32-S3-WROOM-1 N16R8 (16 MiB flash, 8 MiB PSRAM)
-- **Display:** 5-inch IPS, 800 × 480, ST7262 RGB565 parallel interface
-- **Touch:** Goodix GT911 capacitive touch controller
-- **Audio out:** NS4168 I2S amplifier with a speaker on connector P6
-- **Connectivity:** Wi-Fi and Bluetooth LE
-- **Microphone:** INMP441 I2S microphone on P2/P4 (GPIO11 SCK, GPIO12 WS, GPIO13 SD)
+The tested V1.3 board has an ESP32-S3-WROOM-1 N16R8 module, 16 MiB flash, 8 MiB PSRAM, an 800 × 480 ST7262 RGB display and GT911 capacitive touch. Audio uses the onboard NS4168 amplifier with a speaker on P6 and an external INMP441 microphone on P2/P4. See the [microphone wiring diagram](doc/inmp441-wiring.png) and [board guide](main/boards/sunton/esp32-8048s050c/README.md) before connecting peripherals.
 
-## Current status
+## Build from source
 
-- Diagnostic build for the screen, touch input, backlight brightness and passive Wi-Fi scanning.
-- Speaker diagnostics with a short 500 Hz test tone and quiet idle state.
-- Microphone diagnostic: 32-bit Philips I2S capture at 16 kHz (24-bit data in the left slot), 3-second record with RMS, peak, DC and clipping readout.
-- **Voice profile:** full XiaoZhi application with the 800 × 480 display, GT911 touch (tap the screen to start/stop a conversation), NS4168 speaker output at 24 kHz, continuous INMP441 capture at 16 kHz, the local HTTP panel and ESP-SR WakeNet wake word (8 selectable models in assets with model/on-off/threshold settings and a microphone test in the panel). Verified on the board: Wi-Fi setup, XiaoZhi activation, touch-to-talk and wake-word conversation with on-screen text and spoken replies, wake-word model/threshold changes persisting across reboot.
-- **Startup and connectivity:** with a cached server config the OTA version check is skipped, automatic stock firmware updates are disabled, MQTT connects in the background after the idle UI appears, Wi-Fi stays in performance mode (`WIFI_PS_NONE`), and the station uses the maximum 20 dBm TX power.
-
-## Project structure
-
-- `main/boards/sunton/esp32-8048s050c/` — the only supported board profile and its variants
-- `main/` — application, audio, display, protocols and board abstraction code
-- `scripts/` — build and asset tooling
-
-## Build
-
-Requires ESP-IDF 6.0.1 or newer; `release/v6.1` is recommended.
+Use ESP-IDF `release/v6.1` (minimum 6.0.1). From the repository root:
 
 ```sh
 source /path/to/esp-idf/export.sh
-
-# Display, touch, brightness and Wi-Fi diagnostics
-python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-diag --language ru-RU --wake-word disabled
-
-# Speaker tone test
-python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-speaker-test --language ru-RU --wake-word disabled
-
-# INMP441 microphone capture test
-python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-mic-test --language ru-RU --wake-word disabled
-
-# Full XiaoZhi voice profile (flash the merged image for the assets partition).
-# The voice variant's config.json packages 8 WakeNet models into assets; use
-# --wake-word MODEL[,MODEL...] to choose a different set or --wake-word disabled.
-python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice --language ru-RU
+python3 scripts/build.py --list-boards
+python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice --language en-US --zip
+python3 -m unittest discover -s scripts/tests -v
 ```
 
-Host-side tests:
-
-```sh
-python3 -m unittest discover -s scripts/tests
-```
+The full image is `build/merged-binary.bin`. The ZIP goes into `releases/`. Use `--list-languages` to see available language packs. The [board guide](main/boards/sunton/esp32-8048s050c/README.md) includes diagnostic build commands and hardware checks.
 
 ## License
 
-MIT. Based on the open-source [XiaoZhi ESP32](https://github.com/78/xiaozhi-esp32) project (v2.6.0); original copyright and license notices are preserved in this repository.
+[MIT](LICENSE). Based on [XiaoZhi ESP32 v2.6.0](https://github.com/78/xiaozhi-esp32/tree/v2.6.0). Original copyright and license notices are preserved.
