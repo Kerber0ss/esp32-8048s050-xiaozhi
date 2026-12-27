@@ -296,17 +296,12 @@ void Application::Run() {
         MAIN_EVENT_PROTOCOL_PENDING;
 
     while (true) {
-        auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);
+        auto bits =
+            xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, ErrorWaitTicks());
 
-        if (bits & MAIN_EVENT_ERROR) {
-            if (GetDeviceState() == kDeviceStateNotifying) {
-                StopNotification();
-            }
-            Board::GetInstance().GetDisplay()->HidePairingScreen();
-            SetDeviceState(kDeviceStateIdle);
-            Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "cancel",
-                  Lang::Sounds::OGG_EXCLAMATION);
-        }
+        if (bits & MAIN_EVENT_ERROR)
+            HandleProtocolStatus();
+        ExpireProtocolError();
 
         if (bits & MAIN_EVENT_NETWORK_CONNECTED) {
             HandleNetworkConnectedEvent();
@@ -426,8 +421,9 @@ void Application::Run() {
                 if (const char* reason = listening_guard_.Timeout(now))
                     EndVoiceTurn(reason);
             }
-            auto display = Board::GetInstance().GetDisplay();
-            display->UpdateStatusBar();
+            // A minute rollover must not erase a just-displayed error.
+            if (!error_until_us_)
+                Board::GetInstance().GetDisplay()->UpdateStatusBar();
 
             // Print debug info every 10 seconds
             if (clock_ticks_ % 10 == 0) {
@@ -761,12 +757,8 @@ void Application::InitializeProtocol() {
         }
     }
 
-    protocol_->OnConnected([this]() { DismissAlert(); });
-
-    protocol_->OnNetworkError([this](const std::string& message) {
-        last_error_message_ = message;
-        xEventGroupSetBits(event_group_, MAIN_EVENT_ERROR);
-    });
+    protocol_->OnConnected([this]() { QueueProtocolStatus({}); });
+    protocol_->OnNetworkError([this](const std::string& message) { QueueProtocolStatus(message); });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
         if (GetDeviceState() == kDeviceStateSpeaking) {
@@ -1003,7 +995,56 @@ void Application::Alert(const char* status, const char* message, const char* emo
     }
 }
 
+void Application::QueueProtocolStatus(const std::string& error) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pending_protocol_status_ = error;
+    }
+    xEventGroupSetBits(event_group_, MAIN_EVENT_ERROR);
+}
+
+void Application::HandleProtocolStatus() {
+    std::optional<std::string> status;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        status.swap(pending_protocol_status_);
+    }
+    if (!status)
+        return;
+    if (status->empty()) {
+        if (error_until_us_)
+            DismissAlert();
+        return;
+    }
+    if (GetDeviceState() == kDeviceStateNotifying)
+        StopNotification();
+    Board::GetInstance().GetDisplay()->HidePairingScreen();
+    SetDeviceState(kDeviceStateIdle);
+    last_error_message_ = std::move(*status);
+    error_until_us_ = esp_timer_get_time() + 2000000;
+    Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "cancel",
+          Lang::Sounds::OGG_EXCLAMATION);
+}
+
+// Bound the ordinary event wait instead of sleeping or queuing a delayed reset.
+// A new wake word, connection or touch can interrupt this wait immediately.
+TickType_t Application::ErrorWaitTicks() const {
+    if (!error_until_us_)
+        return portMAX_DELAY;
+    const auto remaining = error_until_us_ - esp_timer_get_time();
+    if (remaining <= 0)
+        return 0;
+    return pdMS_TO_TICKS(remaining / 1000) + 1;
+}
+
+void Application::ExpireProtocolError() {
+    if (error_until_us_ &&
+        (GetDeviceState() != kDeviceStateIdle || esp_timer_get_time() >= error_until_us_))
+        DismissAlert();
+}
+
 void Application::DismissAlert() {
+    error_until_us_ = 0;
     last_error_message_.clear();
     if (GetDeviceState() == kDeviceStateIdle) {
         auto display = Board::GetInstance().GetDisplay();
