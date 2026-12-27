@@ -1304,6 +1304,11 @@ private:
             return;
         }
         int page = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(button)));
+        // The touchscreen is live before esp_netif. Opening HA or the radar
+        // during boot would start DNS before the TCP/IP mailbox exists.
+        const auto state = Application::GetInstance().GetDeviceState();
+        if (state != kDeviceStateIdle && !(state == kDeviceStateWifiConfiguring && page == 3))
+            return;
         ESP_LOGI(kTag, "Navigation tap page=%d", page);
         self->ShowPageLocked(page);
     }
@@ -3056,7 +3061,7 @@ private:
         // while the Wi-Fi portal is up the NVS reads and card refreshes would
         // only add bus load to an already busy radio.
         if (state != kDeviceStateIdle) {
-            if (page_index_ != 0) {
+            if (page_index_ != 0 && !(state == kDeviceStateWifiConfiguring && page_index_ == 3)) {
                 ShowPageLocked(0);
             }
             return;
