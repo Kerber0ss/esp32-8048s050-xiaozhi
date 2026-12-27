@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "screen_timers.h"
 
 namespace panel {
 
@@ -35,14 +36,12 @@ struct WeatherConfig {
     int64_t updated_at = 0;
 };
 
-// Module switches and idle-screen widget switches from the device tab. Missing
+// Module switches from the device tab. Missing
 // keys mean "enabled", so a fresh NVS and an upgraded one behave the same.
 struct ModuleFlags {
     bool radio = true;
     bool weather = true;
     bool home_assistant = true;
-    bool weather_widget = true;  // forecast line at the top of the idle screen
-    bool radio_widget = true;    // paged station tiles on the right
 };
 
 // Persistent panel configuration in the device NVS. Secrets are stored in their
@@ -52,12 +51,15 @@ class PanelStorage {
 public:
     static PanelStorage& GetInstance();
 
-    HomeAssistantConfig GetHomeAssistant();
+    HomeAssistantConfig GetHomeAssistant(std::string* secret = nullptr);
     // Clears the token when token is an empty string. std::nullopt keeps the
     // current value. Both values are validated before anything is written.
     bool SaveHomeAssistant(const std::optional<std::string>& url,
                            const std::optional<std::string>& token, std::string* error);
-    std::string GetHomeAssistantToken();  // internal use only (connection test)
+    std::string GetRadarDistrict();
+    bool SaveRadarDistrict(const std::string& district, std::string* error);
+    std::string GetHaDashboard();
+    bool SaveHaDashboard(const std::string& json, std::string* error);
 
     WeatherConfig GetWeather();
     bool SaveWeather(const std::optional<std::string>& source,
@@ -70,6 +72,8 @@ public:
     // Called by the weather module after an update attempt.
     bool SetWeatherStatus(const std::string& status, int64_t updated_at);
 
+    ScreenTimers GetScreenTimers();
+    bool SaveScreenTimers(const ScreenTimers& timers, std::string* error);
     ModuleFlags GetModules();
     bool SaveModules(const ModuleFlags& flags, std::string* error);
     // True once the starter station was inserted; keeps the seed one-time.
@@ -83,6 +87,7 @@ public:
 private:
     PanelStorage() = default;
     std::mutex mutex_;
+    std::optional<ScreenTimers> screen_timers_;
 };
 
 }  // namespace panel

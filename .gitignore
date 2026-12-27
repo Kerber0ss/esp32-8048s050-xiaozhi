@@ -24,3 +24,4 @@ mmap_generate_*.h
 /doc/reference/hardware/
 /doc/reference/images/
 /doc/reference/field-terminal/
+/main/radar/local_endpoint.h

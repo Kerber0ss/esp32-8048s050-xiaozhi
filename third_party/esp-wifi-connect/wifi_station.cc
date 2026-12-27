@@ -1,6 +1,7 @@
 #include "wifi_station.h"
-#include <cstring>
 #include <algorithm>
+#include <cstring>
+#include "wifi_picker.h"
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/event_groups.h>
@@ -57,7 +58,8 @@ void WifiStation::AddAuth(const std::string &&ssid, const std::string &&password
 
 void WifiStation::Stop() {
     ESP_LOGI(TAG, "Stopping WiFi station");
-    
+
+    WifiPicker::Detach();
     // Unregister event handlers FIRST to prevent scan done from triggering connect
     if (instance_any_id_ != nullptr) {
         esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, instance_any_id_);
@@ -143,6 +145,7 @@ void WifiStation::Start() {
                                                         &WifiStation::IpEventHandler,
                                                         this,
                                                         &instance_got_ip_));
+    WifiPicker::Attach(this);
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
     // Keep the radio out of modem sleep: MAX_MODEM caused beacon timeouts and
@@ -267,6 +270,14 @@ void WifiStation::HandleScanResult() {
         }
     }
     free(ap_records);
+
+    // Try the selected default first, preserving RSSI order among its BSSIDs
+    // and falling back to the other saved networks when it is unavailable.
+    if (!ssid_list.empty()) {
+        std::stable_partition(
+            connect_queue_.begin(), connect_queue_.end(),
+            [&](const WifiApRecord& ap) { return ap.ssid == ssid_list.front().ssid; });
+    }
 
     if (connect_queue_.empty()) {
         if (last_scan_used_saved_channels_) {
@@ -422,6 +433,13 @@ void WifiStation::WifiEventHandler(void* arg, esp_event_base_t event_base, int32
         }
     } else if (event_id == WIFI_EVENT_SCAN_DONE) {
         xEventGroupSetBits(this_->event_group_, WIFI_EVENT_SCAN_DONE_BIT);
+        auto* result = static_cast<wifi_event_sta_scan_done_t*>(event_data);
+        if (WifiPicker::ScanDone(*this_, result && result->status == 0))
+            return;
+        if (this_->IsConnected()) {
+            esp_wifi_clear_ap_list();
+            return;
+        }
         this_->HandleScanResult();
     } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
         xEventGroupClearBits(this_->event_group_, WIFI_EVENT_CONNECTED);
@@ -434,7 +452,9 @@ void WifiStation::WifiEventHandler(void* arg, esp_event_base_t event_base, int32
         if (was_connected && this_->on_disconnected_) {
             this_->on_disconnected_(event->reason);
         }
-        
+
+        if (WifiPicker::Disconnected(*this_, event->reason))
+            return;
         if (this_->reconnect_count_ < MAX_RECONNECT_COUNT) {
             esp_wifi_connect();
             this_->reconnect_count_++;
@@ -465,6 +485,7 @@ void WifiStation::IpEventHandler(void* arg, esp_event_base_t event_base, int32_t
     ESP_LOGI(TAG, "Got IP: %s", this_->ip_address_.c_str());
     
     xEventGroupSetBits(this_->event_group_, WIFI_EVENT_CONNECTED);
+    WifiPicker::GotIp(*this_);
     this_->was_connected_ = true;  // Mark as connected for disconnect notification
     if (this_->on_connected_) {
         this_->on_connected_(this_->ssid_);

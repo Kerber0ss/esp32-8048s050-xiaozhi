@@ -23,6 +23,7 @@
 #include "lvgl_image.h"
 #include "lvgl_theme.h"
 #include "panel/panel_storage.h"
+#include "radio/mp3_library.h"
 #include "radio/radio_player.h"
 #include "radio/radio_search.h"
 #include "settings.h"
@@ -150,6 +151,54 @@ void McpServer::AddCommonTools() {
                 });
                 return true;
             });
+
+    // Do not advertise unavailable tools or consume a cloud tool slot until
+    // the board has a working music storage provider.
+    if (mp3::Ready()) {
+        AddTool("self.mp3.list",
+                "List SD music folders and MP3 files. Use an empty relative path for root, pages "
+                "start at zero.",
+                PropertyList({Property("folder", kPropertyTypeString, std::string()),
+                              Property("page", kPropertyTypeInteger, 0, 0, 65535)}),
+                [](const PropertyList& args) -> ToolResult {
+                    const auto folder = args["folder"].value<std::string>();
+                    auto page = mp3::Browse(folder, args["page"].value<int>());
+                    if (!page.error.empty())
+                        return std::unexpected(page.error);
+                    auto* result = cJSON_CreateObject();
+                    auto* entries = cJSON_AddArrayToObject(result, "entries");
+                    if (!entries) {
+                        cJSON_Delete(result);
+                        return std::unexpected("Out of memory");
+                    }
+                    cJSON_AddBoolToObject(result, "more", page.more);
+                    for (const auto& item : page.entries) {
+                        auto* row = cJSON_CreateObject();
+                        if (!row)
+                            break;
+                        cJSON_AddStringToObject(row, "path", mp3::Join(folder, item.name).c_str());
+                        cJSON_AddBoolToObject(row, "folder", item.folder);
+                        cJSON_AddItemToArray(entries, row);
+                    }
+                    return result;
+                });
+        AddTool("self.mp3.play", "Play a local MP3 by relative path from self.mp3.list.",
+                PropertyList({Property("path", kPropertyTypeString)}),
+                [](const PropertyList& args) -> ToolResult {
+                    std::string error;
+                    if (Application::GetInstance().RadioStartBlocked())
+                        return std::unexpected("Playback cancelled");
+                    if (!radio::RadioPlayer::GetInstance().PlayFile(
+                            args["path"].value<std::string>(), &error))
+                        return std::unexpected(error);
+                    return true;
+                });
+        AddTool("self.mp3.stop", "Stop SD music.", PropertyList(),
+                [](const PropertyList&) -> ReturnValue {
+                    radio::RadioPlayer::GetInstance().StopFile();
+                    return true;
+                });
+    }
 
     // Internet radio. The catalog lives on the device, so the same station ids
     // survive a server change; playback stops when the user starts talking.

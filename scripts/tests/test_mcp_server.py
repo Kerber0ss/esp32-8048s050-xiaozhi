@@ -154,6 +154,8 @@ RadioPlayer& RadioPlayer::GetInstance() {
 }
 bool RadioPlayer::Play(const panel::RadioStation&, std::string*) { return false; }
 void RadioPlayer::Stop() {}
+bool RadioPlayer::PlayFile(const std::string&, std::string*) { return false; }
+void RadioPlayer::StopFile() {}
 Status RadioPlayer::GetStatus() { return {}; }
 bool Search(const std::string&, int, std::vector<Candidate>*, std::string*) { return false; }
 bool ResolveCandidate(const std::string&, panel::RadioStation*, std::string*) { return false; }
@@ -277,6 +279,7 @@ std::string City::label() const { return name; }
                         "-include", str(build / "platform.h"), str(driver),
                         str(ROOT / "main/mcp_server.cc"),
                         str(ROOT / "main/boards/common/press_to_talk_mcp_tool.cc"),
+                        str(ROOT / "main/radio/mp3_library.cc"),
                         str(build / "radio_stubs.cc"),
                         *libs, "-o", str(cls.executable)],
             capture_output=True, text=True,

@@ -103,12 +103,11 @@ mono/left, GPIO11/12/13, continuous clock with 2 s warmup and a DC blocker).
 Both I2S clocks stay running: the speaker channel keeps sending zeros via
 `auto_clear_after_cb`, and the microphone channel avoids the startup drift
 measured on the bench. The microphone is converted from 24-bit to signed
-16-bit with a 76 Hz high-pass filter. A transparent full-screen overlay
+16-bit with a 76 Hz high-pass filter. Only the avatar card on the chat page
 toggles the conversation on touch (`ToggleChatState`). The first boot enters
 the Wi-Fi configuration AP (`Xiaozhi-XXXX`) at `http://192.168.4.1`.
 Wake word starts in idle and the startup hint shows the selected phrase (for
-example “Скажите «Jarvis», чтобы разбудить меня.”); tapping the screen still
-toggles a conversation at any time.
+example “Скажите «Jarvis», чтобы разбудить меня.”); tap the portrait to start or interrupt a conversation.
 
 The configuration portal uses the local override in
 `third_party/esp-wifi-connect` (`override_path` in `main/idf_component.yml`): it
@@ -158,57 +157,60 @@ panel and its wake-word API were verified on the physical board. The web panel
 does not expose the pairing code; it is shown on the device display only
 (see below).
 
-## Experimental avatar-storage variant
+## Radar
 
-`esp32-8048s050c-voice-avatar-storage` is the standard voice build with a
-different partition table, prepared for the single-avatar storage step:
+The station requests the [official NEPTUN API](https://neptun.in.ua/developers)
+directly over HTTPS. The alerts and threats feeds are read sequentially in
+one background worker with TLS connection reuse. Each feed is published
+independently and has a separate validity window. The lower-right refresh
+button coalesces requests during the five-second cooldown. A failed
+request must never turn an unavailable alert status into an all-clear.
+No HA credentials, proxy or local endpoint header are required. Existing
+district selections continue to use the stored oblast and raion keys.
+Regenerate the compact geometry with
+`python3 scripts/radar_geometry.py ukraine.geojson > main/radar/geometry.inc`
+using Pillow and the corresponding map's `/ukraine.geojson`.
+Data attribution [NEPTUN](https://neptun.in.ua/). Approximate display only.
+Use official alerts for safety.
 
-```sh
-python scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice-avatar-storage --language ru-RU
-```
+## Touch settings and local music
 
-It packages the same settings and the same 8 WakeNet models as the voice
-variant. The only difference is `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME`
-pointing at `partitions/v2/16m_sunton_avatar.csv`:
+The web panel offers two independent, opt-in screen timers. The theme follows
+local time once the clock is set. Idle brightness uses elapsed time and
+restores the normal level on touch or voice activity. See [panel API](../../../../doc/panel.md).
+In light mode the avatar compositor uses the neutral silhouette to replace
+the outer black background in the existing RGB565 emotion buffer. Dark mode
+uses the original artwork. Both themes share one asset set.
 
-- Everything from `nvs` through `ota_1` keeps the name, type, subtype,
-  offset and size of the standard `partitions/v2/16m.csv`: the OTA slots
-  stay at `0x20000`/`0x410000` with `0x3f0000` each. The identical slot
-  geometry preserves the OTA layout, but it is not by itself a compatibility
-  guarantee for app-only updates between the two tables, whose assets sizes
-  differ.
-- `assets` keeps offset `0x800000` but shrinks from 8 MiB to `0x780000`
-  (7.5 MiB). The voice build packs about 3.5 MiB of assets, so the smaller
-  partition still fits with room to spare.
-- The new tail `avatar_data` (`data`/`nvs`, offset `0xf80000`, size
-  `0x80000` = 512 KiB, ending exactly at `0x1000000`) holds the user avatar
-  as one NVS blob: 320×320 RGB565, 204 800 bytes, well under the NVS blob
-  limit of 508 000 bytes. 512 KiB leaves room for the working copy, the new
-  copy during an in-place replacement and NVS page overhead. This is not
-  the Wi-Fi/panel NVS partition at `0x9000` (16 KiB), which keeps its own
-  data and error handling; the avatar partition is opened by its label
-  (`main/avatar_storage.cc`). Error behavior: a missing, short or mismatched
-  blob falls back to the built-in avatar without erasing anything; the
-  partition is erased only when NVS itself cannot open it
-  (`ESP_ERR_NVS_NO_FREE_PAGES`, `ESP_ERR_NVS_NEW_VERSION_FOUND`). Power-loss
-  recovery still needs a bench check.
+The settings page adjusts volume and backlight in five-point steps and
+applies light and dark palettes immediately to Sunton widgets. The web
+panel has an independent browser preference and previews the device theme. Press reboot twice within five seconds to restart. On a connected device,
+«Сменить сеть» scans for 2.4 GHz networks in the background. Select an SSID
+or enter a hidden one manually. Leave the password blank to reuse a saved key.
+The station tries the new network without rebooting, saves it after IP assignment
+and attempts to restore the previous connection on failure. Forgetting an
+inactive profile requires confirmation. In provisioning AP mode, manual setup
+still saves and restarts the device.
 
-The image is experimental and meant for a clean USB bench stand:
+Radio opens on page 1. The MP3 button switches to page 2 and Radio goes back. SD is deliberately **disabled**.
+GPIO11–13 remain dedicated to INMP441. No SPI probe, filesystem mount or
+74HC4053N control is present. The future storage provider in
+`main/radio/mp3_library.h` must own hardware arbitration, mount lifetime,
+bounded cached directory pages and file reads. The player accepts relative
+MP3 paths and reuses the radio decoder and voice interruption path. Local
+files never enter the station catalog. MCP tools `self.mp3.list`,
+`self.mp3.play` and `self.mp3.stop` are hidden while storage is unavailable
+at tool registration. Verify actual playback after the hardware change.
 
-- Install it like the first voice installation: the full image
-  `build/merged-binary.bin` at `0x0`. An app-only update — a manual
-  `write-flash` at the app-slot address (for example `0x20000`, which is
-  `ota_0`) or an OTA write to the inactive slot — never touches the
-  partition table at `0x8000`, so switching layouts requires the full image.
-- Do not flash it over a working board: the assets geometry differs from the
-  standard layout, so the usual OTA asset compatibility does not apply.
-  Migration and rollback are: export the needed data, erase the flash, and
-  reflash the chosen full image.
-- The avatar is uploaded from the local panel (`POST /api/v1/avatar`, raw
-  320×320 RGB565) and shown after a reboot instead of the animated built-in
-  face. The browser does the crop and the colour conversion, so the device
-  stores and draws raw pixels with no image decoder. The uploaded photo is
-  static: blinking and the talking mouth belong to the built-in avatar.
+## Legacy partition layout
+
+The standard voice build uses `partitions/v2/16m.csv`. The existing
+`esp32-8048s050c-voice-avatar-storage` profile is retained for compatibility
+with `partitions/v2/16m_sunton_avatar.csv`. Its 512 KiB tail is unused.
+Neither build reads, uploads or erases user portraits. Both use the same
+built-in face and emotion set. Replacing them requires rebuilding the image.
+Keep the installed layout when updating. Matching OTA slots do not guarantee
+compatibility between the different assets partition sizes.
 
 ## First pairing screen
 
@@ -223,8 +225,7 @@ a dedicated pairing screen instead of the usual chat UI:
 - The voice scenario is unchanged: the activation prompt and the digit sounds
   still play. On this path the code itself is not logged to UART and is not
   added to the web panel.
-- While the screen is up, a tap on it does not start a conversation; the
-  tap-to-talk overlay stays covered until the screen closes.
+- The pairing screen intercepts taps until it closes.
 - User scenario: open `xiaozhi.me/console` on a phone or computer, sign in,
   add the device and enter the displayed code.
 - The screen closes when the binding is confirmed (activation completes), when
@@ -257,7 +258,7 @@ widgets themselves:
   with `python3 scripts/gen_sunton_avatar.py` (or verify them with `--check`);
   `scripts/tests/test_sunton_avatar.py` keeps sources and binaries in sync.
 - `SuntonLcdDisplay` places the avatar inside `emoji_box_`, so the clock,
-  status bar, chat text, tap-to-talk overlay and the pairing screen keep their
+  status bar, chat text and the pairing screen keep their
   z-order and behaviour. One 50 ms LVGL timer drives everything: lids swap on
   a randomised 2.5–5.5 s schedule for ~140–180 ms, and the mouth follows the
   speaker level published lock-free by `SuntonAudioCodec::Write` (per-mille RMS
@@ -281,7 +282,7 @@ python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice --l
 On the board, UART logs `SuntonVoice: Built-in avatar enabled (320x320)` during
 startup. Verify on the main screen: the portrait replaces the robot glyph; it
 blinks periodically without touching the clock, status or chat text; tapping
-still toggles the conversation; during a spoken answer the mouth follows the
+the portrait toggles the conversation; during a spoken answer the mouth follows the
 voice and closes in the pauses; after the answer the mouth stays closed. The
 first-pairing screen still covers everything, and the diagnostic variants are
 byte-for-byte unaffected (the resources are voice-only).
@@ -320,3 +321,12 @@ cycling full-screen white, red, blue, and green fields; UART showed normal boot
 and LCD initialization. The panel's built-in demo mode engages at low pixel
 clock. Moving the pixel clock to 16 MHz from `LCD_CLK_SRC_PLL240M` restored the
 diagnostic UI after flashing and resetting, with the speaker connected.
+
+## Cyrillic glyph coverage
+
+The Sunton 16 and 30 px labels use a fallback for Cyrillic letters missing
+from the upstream basic subset. `sun_extra_16.c` and `sun_extra_30.c` use
+Noto Sans Regular from `@fontsource/noto-sans` 6.0.0 (Cyrillic, weight 400),
+licensed under [SIL OFL 1.1](NotoSans-OFL.txt). Decompress the WOFF2 to
+`NotoSans.ttf`, run the command in each file header with lv_font_conv 1.5.3
+and apply clang-format. Keep the original managed font files unchanged.

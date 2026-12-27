@@ -8,9 +8,24 @@ const char kPanelHtml[] = R"PANELHTML(<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Панель устройства</title>
+<script>
+const systemLight = matchMedia('(prefers-color-scheme: light)');
+let webTheme = 'auto';
+try {
+  const saved = localStorage.getItem('web-theme');
+  if (['light','dark'].includes(saved)) webTheme = saved;
+} catch {}
+function paintWeb() {
+  document.documentElement.dataset.webTheme = webTheme === 'auto' ? (systemLight.matches ? 'light' : 'dark') : webTheme;
+}
+paintWeb();
+systemLight.addEventListener('change', paintWeb);
+</script>
 <style>
-:root{color-scheme:dark light;--bg:#111418;--card:#1b2027;--text:#e8edf2;--muted:#93a0ae;--accent:#4fa3ff;--border:#2a323c;--danger:#e25d5d;--ok:#52c41a}
-@media (prefers-color-scheme:light){:root{--bg:#f2f4f7;--card:#fff;--text:#1b2027;--muted:#5c6b7a;--border:#d8dee6}}
+:root{color-scheme:dark;--bg:#111418;--card:#1b2027;--text:#e8edf2;--muted:#93a0ae;--accent:#4fa3ff;--border:#2a323c;--danger:#e25d5d;--ok:#52c41a}
+:root[data-web-theme=light]{color-scheme:light;--accent:#1569bd;--ok:#26772c;--danger:#b13131;--bg:#f2f4f7;--card:#fff;--text:#1b2027;--muted:#5c6b7a;--border:#d8dee6}
+header label.web-theme{flex-direction:row;gap:8px;align-items:center}
+#tab-radio select:disabled{appearance:none;-webkit-appearance:none;opacity:1;color:var(--muted);-webkit-text-fill-color:var(--muted);background:transparent;border-color:transparent;cursor:default}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.45}
 header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px;border-bottom:1px solid var(--border);flex-wrap:wrap}
@@ -25,6 +40,16 @@ main{max-width:960px;margin:0 auto;padding:18px 20px 48px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 18px}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .row.between{justify-content:space-between}
+#timers fieldset{margin:0;padding:0;border:0;min-width:0}
+#timers .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:18px}
+#timers input:disabled,#timers select:disabled{opacity:.45;cursor:default}
+#timers .toggle{flex-direction:row;align-items:center;color:var(--text);font-size:14px;font-weight:600;margin-bottom:12px}
+#timers .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#timers .pair label{min-width:0}
+#timers .pair input{width:100%;min-height:38px}
+#timers .hint{margin:8px 0}
+#timers output{color:var(--text);font-variant-numeric:tabular-nums}
+#timers .actions{border-top:1px solid var(--border);padding-top:12px;margin-top:8px}
 label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--muted)}
 input,select{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:14px;min-width:0}
 input[type=range]{padding:0;width:100%;accent-color:var(--accent)}
@@ -49,17 +74,55 @@ button.btn:disabled{opacity:.5;cursor:default}
 #toast.show{transform:translateX(-50%);opacity:1}
 #toast.err{border-color:var(--danger)}
 @media (max-width:520px){header{padding:12px 14px}nav{padding:8px 14px}main{padding:14px}}
+.ha-editor{display:grid;grid-template-columns:minmax(0,1fr) 212px;gap:16px;align-items:start;margin:14px 0}
+@media(max-width:780px){.ha-editor{grid-template-columns:minmax(0,1fr)}}
+#ha-display[data-theme=light]{--ha-ink:#006a51;--ha-tile:#eef4f7;background:#fff;color:#162c38}
+#ha-display[data-theme=light] .stats{color:#506975}
+#ha-display[data-theme=light] .cell{border-color:#c3d4dc}
+#ha-display{--ha-ink:#5be7ae;--ha-tile:#1a2733;container-type:inline-size;background:#111a23;color:#ecf5f4;border-radius:15px;aspect-ratio:694/418;position:relative;user-select:none;overflow:hidden}
+#ha-display .heading{position:absolute;left:2.59%;top:2%;width:60%;font:600 4.32cqw/1.4 system-ui}
+#ha-display .stats{position:absolute;left:2.59%;top:12%;color:#8fa6b2;font-size:2.3cqw}
+#ha-pager{position:absolute;right:2.59%;top:2.6%;display:flex;align-items:center;gap:1.7cqw;font-size:2.3cqw}
+#ha-pager button{font:inherit;font-size:3.5cqw;width:6.9cqw;height:6.3cqw;border-radius:2cqw;padding:0;background:var(--ha-tile);color:inherit;border:0;cursor:pointer}
+#ha-pager button:last-child{color:var(--ha-ink)}
+#ha-grid{position:absolute;top:19.14%;left:2.59%;width:94.81%;height:77.03%}
+#ha-grid>*{position:absolute;border-radius:1.73cqw}
+#ha-grid .cell{border:1px dashed #314556}
+.ha-tile{background:var(--ha-tile);padding:0 1.73cqw;cursor:grab;touch-action:none;display:flex;align-items:center;justify-content:space-between;font:400 2.3cqw/1.4 system-ui;color:inherit;border:none;text-align:left}
+.ha-tile.with-icon{padding-left:5.76cqw}
+.ha-tile svg{position:absolute;left:1.73cqw;top:50%;transform:translateY(-50%);width:2.88cqw;height:2.88cqw;color:var(--ha-ink);pointer-events:none}
+.ha-icons{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+#ha-edit .ha-icons button.btn{padding:7px 0;display:grid;place-items:center}
+#ha-edit .ha-icons button[aria-pressed=true]{color:var(--accent);border-color:currentColor;background:var(--bg)}
+.ha-tile span,.heading{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ha-tile span:first-child{width:64%}.ha-tile span:nth-child(2){width:33%;text-align:right}
+.ha-tile.stack{flex-direction:column;justify-content:center;align-items:start}
+.ha-tile.stack span{width:100%;text-align:left}
+.ha-tile.big span:nth-child(2){font-size:4.32cqw}
+.ha-tile.chosen{outline:2px solid var(--ha-ink);outline-offset:-2px}
+.ha-tile.invalid{outline:2px solid #ff7070}
+.ha-tile i{position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 57%,var(--ha-ink) 58% 65%,transparent 66% 73%,var(--ha-ink) 74% 80%,transparent 81%)}
+#ha-edit{min-width:0;display:grid;gap:10px}
+#ha-edit .row{gap:6px}#ha-edit .row label{flex:1;min-width:0}
+#ha-edit button.btn{padding:8px 11px}
+#ha-tabs{display:flex;gap:6px;flex-wrap:wrap}
+#ha-tabs button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ha-bytes.over{color:var(--danger)}
 </style>
 </head>
 <body>
 <header>
   <h1 id="device-title">Панель устройства</h1>
+  <label class="web-theme">Тема сайта
+    <select id="web-theme"><option value="auto">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
+  </label>
   <span id="conn" class="pill">подключение…</span>
 </header>
 <nav>
   <button data-tab="device" class="active">Устройство</button>
   <button data-tab="ha">Home Assistant</button>
   <button data-tab="radio">Радио</button>
+  <button data-tab="radar">Радар</button>
   <button data-tab="weather">Погода</button>
 </nav>
 <main>
@@ -69,7 +132,7 @@ button.btn:disabled{opacity:.5;cursor:default}
     <div class="grid">
       <label>Громкость <span id="volume-val">–</span><input id="volume" type="range" min="0" max="100" step="1"></label>
       <label>Яркость <span id="brightness-val">–</span><input id="brightness" type="range" min="1" max="100" step="1"></label>
-      <label>Тема
+      <label>Тема устройства
         <select id="theme"><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
       </label>
     </div>
@@ -79,13 +142,37 @@ button.btn:disabled{opacity:.5;cursor:default}
       <label style="flex-direction:row;align-items:center"><input id="mod-ha" type="checkbox"> Home Assistant</label>
     </div>
     <p class="hint">Выключенный модуль отвечает ошибкой на свои API и голосовые команды; станции, токены и город при этом сохраняются. Wake word включается отдельным переключателем ниже.</p>
-    <div class="row" style="margin-top:10px">
-      <label style="flex-direction:row;align-items:center"><input id="w-weather" type="checkbox"> Погода сверху</label>
-      <label style="flex-direction:row;align-items:center"><input id="w-radio" type="checkbox"> Станции справа</label>
-    </div>
-    <p class="hint">Виджеты экрана ожидания: строка погоды сверху рядом с часами и постраничные плитки станций справа (избранное первым, касание запускает, стрелки листают страницы). Применяются без перезагрузки.</p>
     <p class="hint">Изменения применяются сразу и сохраняются в NVS. Тема применяется к экрану устройства.</p>
   </div>
+  <form id="timers" class="card">
+    <h2>Таймеры экрана</h2>
+    <fieldset id="timer-fields" disabled>
+      <div class="grid">
+        <div>
+          <label class="toggle"><input id="night-enabled" type="checkbox"> Тёмная тема по расписанию</label>
+          <div class="pair">
+            <label>Начало<input id="night-start" required type="time" value="21:00"></label>
+            <label>Окончание<input id="night-end" required type="time" value="08:00"></label>
+          </div>
+          <p class="hint">В остальное время тема светлая. Ручной выбор действует до следующего переключения. Часовой пояс задаётся ниже.</p>
+        </div>
+        <div>
+          <label class="toggle"><input id="idle-enabled" type="checkbox"> Яркость при бездействии</label>
+          <div class="pair">
+            <label>Через<input id="idle-delay" required type="number" min="1" max="1440" value="5"></label>
+            <label>Единицы<select id="idle-unit"><option value="s">Секунды</option><option value="m" selected>Минуты</option></select></label>
+          </div>
+          <label style="margin-top:10px"><span>Яркость <output id="idle-val">20%</output></span><input id="idle-level" type="range" min="1" max="100" value="20"></label>
+          <p class="hint">Касание или разговор с ассистентом возвращает обычную яркость.</p>
+        </div>
+      </div>
+    </fieldset>
+    <div class="row actions">
+      <button id="timer-save" class="btn" disabled>Сохранить таймеры</button>
+      <span id="timer-status" class="hint" role="status">Загрузка…</span>
+      <button type="button" id="timer-retry" class="btn secondary" hidden>Повторить</button>
+    </div>
+  </form>
   <div class="card">
     <h2>Часы</h2>
     <div class="grid">
@@ -117,19 +204,6 @@ button.btn:disabled{opacity:.5;cursor:default}
       <p class="hint" id="ww-status"></p>
       <p class="hint" id="ww-test-status"></p>
       <p class="hint">Смена модели, порога или включения применяется после перезагрузки платы; выбор хранится в NVS. Тест работает в режиме ожидания и не запускает разговор.</p>
-    </div>
-  </div>
-  <div class="card">
-    <h2>Аватар</h2>
-    <p class="hint" id="avatar-info">Загрузка…</p>
-    <div id="avatar-controls">
-      <div class="row">
-        <label class="btn secondary" style="flex-direction:row;cursor:pointer">Выбрать фото<input id="avatar-file" type="file" accept="image/*" hidden></label>
-        <button id="avatar-upload" class="btn" disabled>Загрузить на плату</button>
-        <button id="avatar-clear" class="btn danger">Встроенный аватар</button>
-      </div>
-      <p class="hint" id="avatar-status"></p>
-      <p class="hint">Фото обрезается по центру до 320×320 и переводится в RGB565 прямо в браузере; плата хранит готовые пиксели в разделе avatar_data. Смена применяется после перезагрузки платы. Свой аватар статичный — моргание и артикуляция остаются у встроенного.</p>
     </div>
   </div>
   <div class="card">
@@ -173,6 +247,7 @@ button.btn:disabled{opacity:.5;cursor:default}
       <label>URL сервера<input id="ha-url" type="url" placeholder="http://192.168.1.10:8123" autocomplete="off"></label>
       <label>Долгосрочный токен<input id="ha-token" type="password" placeholder="введите новый токен" autocomplete="new-password"></label>
     </div>
+    <p class="hint">Проверка и загрузка используют сохранённые настройки. При смене адреса введите токен заново.</p>
     <p class="hint" id="ha-token-state">–</p>
     <div class="row" style="margin-top:12px">
       <button id="ha-save" class="btn">Сохранить</button>
@@ -180,6 +255,39 @@ button.btn:disabled{opacity:.5;cursor:default}
       <button id="ha-test" class="btn secondary">Проверить соединение</button>
     </div>
     <p class="hint" id="ha-result"></p>
+  </div>
+  <div class="card">
+    <h2>Дашборд на экране платы · <span id="ha-count">–</span></h2>
+    <div id="ha-tabs"></div>
+    <div class="ha-editor">
+      <div>
+        <div id="ha-display">
+          <div class="heading" id="ha-heading"></div>
+          <div class="stats" id="ha-stats"></div>
+          <div id="ha-pager"></div>
+          <div id="ha-grid"></div>
+        </div>
+        <p class="hint">Перетащите плитку или потяните за правый нижний угол. Касание в редакторе выбирает плитку без отправки команды в HA.</p>
+      </div>
+      <div id="ha-edit"></div>
+    </div>
+    <div class="row between"><span class="hint" id="ha-bytes"></span><span class="hint">4 × 5 ячеек на панель</span></div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn" id="ha-apply" disabled>Сохранить дашборд</button>
+      <button class="btn secondary" id="ha-undo" disabled>Отменить изменения</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Сущности Home Assistant</h2>
+    <div class="row">
+      <button id="ha-fetch" class="btn secondary">Загрузить из HA</button>
+      <select id="ha-kind" aria-label="Тип сущности"><option value="">Все типы</option><option value="button">Кнопки</option><option value="sensor">Датчики</option><option value="toggle">Переключатели</option></select>
+      <input type="search" style="flex:1;min-width:180px" id="ha-search" placeholder="Поиск по имени или entity_id">
+    </div>
+    <p class="hint">Каталог остаётся в браузере. Плата сохраняет только выбранные плитки, их расположение и подписи.</p>
+    <p class="hint" id="ha-found" aria-live="polite">Сначала сохраните URL и токен.</p>
+    <div id="ha-list"></div>
+    <button hidden class="btn secondary" id="ha-more">Показать ещё</button>
   </div>
 </section>
 
@@ -226,6 +334,22 @@ button.btn:disabled{opacity:.5;cursor:default}
   </div>
 </section>
 
+<section id="tab-radar" class="tab">
+  <div class="card">
+    <h2>Район наблюдения</h2>
+    <p class="hint">Карта показывает всю Украину. Сводка справа относится только к выбранному району.</p>
+    <div class="grid">
+      <label>Область<select id="radar-region" disabled></select></label>
+      <label>Район<select id="radar-district" disabled></select></label>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <button class="btn" id="radar-save" disabled>Сохранить</button>
+      <span class="hint" id="radar-result" role="status"></span>
+    </div>
+    <p class="hint">Красный и жёлтый обозначают уровень тревоги. Круглая отметка означает, что курс неизвестен.
+    Время обновления показано в часовом поясе платы. Источник — <a href="https://neptun.in.ua/" target="_blank" rel="noopener" style="color:var(--accent)">NEPTUN</a>.</p>
+  </div>
+</section>
 <section id="tab-weather" class="tab">
   <div class="card">
     <h2>Погода</h2>
@@ -261,6 +385,60 @@ button.btn:disabled{opacity:.5;cursor:default}
 <div id="toast"></div>
 <script>
 const $ = (id) => document.getElementById(id);
+$('web-theme').value = webTheme;
+$('web-theme').onchange = e => {
+  webTheme = e.target.value;
+  paintWeb();
+  try { localStorage.setItem('web-theme', webTheme); } catch {}
+};
+const region=$('radar-region'), district=$('radar-district'), radarSave=$('radar-save'), radarResult=$('radar-result');
+let areas=[], radarSaved='', radarBusy=false;
+function radarChanged() {
+  radarSave.disabled=radarBusy || (region.value && !district.value) || district.value===radarSaved;
+  radarResult.textContent='';
+}
+function fillDistricts() {
+  district.replaceChildren(new Option('Выберите район',''));
+  const rows=areas.filter(([id,,parent])=>id!==parent && parent===region.value);
+  if(region.value && !rows.length) rows.push(areas.find(([id])=>id===region.value));
+  for(const [id,name] of rows) district.add(new Option(name,id));
+  if(rows.length===1)district.value=rows[0][0];
+  district.disabled=radarBusy || !region.value;
+  radarChanged();
+}
+region.onchange=fillDistricts;
+district.onchange=radarChanged;
+async function loadRadar(){
+  if(radarBusy || areas.length)return;
+  radarBusy=true;
+  radarResult.textContent='Загрузка…';
+  try {
+    const data=await api('GET','/api/v1/radar');
+    areas=data.areas.sort((a,b)=>a[1].localeCompare(b[1],'uk'));
+    radarSaved=data.district;
+    region.replaceChildren(new Option('Без района',''));
+    for(const [id,name,parent] of areas)if(id===parent) region.add(new Option(name,id));
+    region.value=areas.find(([id])=>id===radarSaved)?.[2] || '';
+    radarBusy=false;region.disabled=false;
+    fillDistricts();
+    district.value=radarSaved;
+    radarChanged();
+  }catch(e){radarResult.textContent=e.message;}
+  finally{radarBusy=false;}
+}
+radarSave.onclick=async()=>{
+  radarBusy=region.disabled=district.disabled=radarSave.disabled=true;
+  let message;
+  try{
+    const data=await api('PUT','/api/v1/radar',{district:district.value});
+    radarSaved=data.district;
+    message='Сохранено на устройстве';
+  }catch(e){message=e.message;}
+  finally{
+    radarBusy=region.disabled=false;district.disabled=!region.value;
+    radarChanged();radarResult.textContent=message;
+  }
+};
 let activeTab = 'device';
 let toastTimer = null;
 
@@ -334,6 +512,7 @@ async function loadStatus() {
       $('brightness').value = s.screen.brightness;
       $('brightness-val').textContent = s.screen.brightness + '%';
     }
+    $('ha-display').dataset.theme = s.screen.theme;
     if (document.activeElement !== $('theme')) {
       $('theme').value = s.screen.theme || 'light';
     }
@@ -341,8 +520,6 @@ async function loadStatus() {
       if (document.activeElement !== $('mod-radio')) $('mod-radio').checked = !!s.modules.radio;
       if (document.activeElement !== $('mod-weather')) $('mod-weather').checked = !!s.modules.weather;
       if (document.activeElement !== $('mod-ha')) $('mod-ha').checked = !!s.modules.home_assistant;
-      if (document.activeElement !== $('w-weather')) $('w-weather').checked = !!s.modules.weather_widget;
-      if (document.activeElement !== $('w-radio')) $('w-radio').checked = !!s.modules.radio_widget;
     }
     if (s.clock) {
       if (document.activeElement !== $('tz')) $('tz').value = s.clock.timezone || 'UTC';
@@ -355,6 +532,62 @@ async function loadStatus() {
   }
 }
 
+const timerUrl='/api/v1/screen-timers';
+const clockText=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+let savedTimers;
+function timerInputs() {
+  for(const id of ['night-start','night-end']) $(id).disabled=!$('night-enabled').checked;
+  for(const id of ['idle-delay','idle-unit','idle-level']) $(id).disabled=!$('idle-enabled').checked;
+  $('idle-delay').max=$('idle-unit').value==='m'?1440:65535;
+  $('idle-val').textContent=$('idle-level').value+'%';
+  $('night-end').setCustomValidity($('night-start').value===$('night-end').value?'Укажите разное время начала и окончания':'');
+}
+function displayTimers(t){
+  savedTimers=t;
+  $('night-enabled').checked=t.dark_enabled;
+  $('night-start').value=clockText(t.start);
+  $('night-end').value=clockText(t.end);
+  $('idle-enabled').checked=t.idle_enabled;
+  $('idle-delay').value=t.delay;
+  $('idle-unit').value=t.minutes?'m':'s';
+  $('idle-level').value=t.brightness;
+  timerInputs();
+  $('timer-fields').disabled=false;
+  $('timer-save').disabled=true;
+}
+async function loadTimers(){
+  $('timer-retry').hidden=true;
+  try{
+    const t=await api('GET',timerUrl);
+    if(!Number.isInteger(t.start))throw new Error('Настройки недоступны');
+    displayTimers(t);
+    $('timer-status').textContent='';
+  }catch(e){$('timer-status').textContent=e.message;$('timer-retry').hidden=false;}
+}
+$('timer-retry').onclick=loadTimers;
+$('timers').oninput=()=>{
+  timerInputs();
+  $('timer-save').disabled=false;
+  $('timer-status').textContent='Есть несохранённые изменения';
+};
+$('timers').onsubmit=async event=>{
+  event.preventDefault();
+  const patch={dark_enabled:$('night-enabled').checked,start:$('night-start').valueAsNumber/60000,
+    end:$('night-end').valueAsNumber/60000,idle_enabled:$('idle-enabled').checked,
+    delay:$('idle-delay').valueAsNumber,minutes:$('idle-unit').value==='m',brightness:Number($('idle-level').value)};
+  if(!patch.dark_enabled) Object.assign(patch,{start:savedTimers.start,end:savedTimers.end});
+  if(!patch.idle_enabled) Object.assign(patch,{delay:savedTimers.delay,minutes:savedTimers.minutes,brightness:savedTimers.brightness});
+  $('timer-fields').disabled=$('timer-save').disabled=true;
+  try{
+    displayTimers(await api('PUT',timerUrl,patch));
+    $('timer-status').textContent='Сохранено на устройстве';
+    setTimeout(loadStatus,1500);
+  }catch(e){
+    $('timer-fields').disabled=$('timer-save').disabled=false;
+    $('timer-status').textContent=e.message;
+  }
+};
+
 async function applySetting(patch) {
   try {
     const s = await api('PUT', '/api/v1/settings', patch);
@@ -363,6 +596,7 @@ async function applySetting(patch) {
     $('brightness').value = s.screen.brightness;
     $('brightness-val').textContent = s.screen.brightness + '%';
     $('theme').value = s.screen.theme;
+    $('ha-display').dataset.theme = s.screen.theme;
     if (s.clock) $('tz').value = s.clock.timezone || 'UTC';
     showToast('Сохранено');
   } catch (e) {
@@ -385,8 +619,6 @@ async function applyModule(patch) {
 $('mod-radio').addEventListener('change', () => applyModule({ radio_enabled: $('mod-radio').checked }));
 $('mod-weather').addEventListener('change', () => applyModule({ weather_enabled: $('mod-weather').checked }));
 $('mod-ha').addEventListener('change', () => applyModule({ ha_enabled: $('mod-ha').checked }));
-$('w-weather').addEventListener('change', () => applyModule({ weather_widget: $('w-weather').checked }));
-$('w-radio').addEventListener('change', () => applyModule({ radio_widget: $('w-radio').checked }));
 
 $('volume').addEventListener('input', () => { $('volume-val').textContent = $('volume').value + '%'; });
 $('brightness').addEventListener('input', () => { $('brightness-val').textContent = $('brightness').value + '%'; });
@@ -578,109 +810,337 @@ $('ww-test').addEventListener('click', async () => {
   }
 });
 
-const AVATAR_SIZE = 320;
-let avatarPixels = null;
+const haPath = '/api/v1/home-assistant';
+let haCards = [], haSaved = null, haCatalog = new Map(), haLimit = 25;
+let haLoading = false, haSaving = false, haGeneration = 0;
 
-async function loadAvatar() {
-  try {
-    const a = await api('GET', '/api/v1/avatar');
-    $('avatar-controls').style.display = a.supported ? '' : 'none';
-    if (!a.supported) {
-      $('avatar-info').textContent = 'В этой прошивке нет раздела avatar_data; свой аватар недоступен.';
-      return;
-    }
-    $('avatar-info').textContent = a.stored
-      ? ('Свой аватар ' + a.width + '×' + a.height + ', ' + fmtBytes(a.bytes) + '.')
-      : 'Сейчас встроенный анимированный аватар.';
-  } catch (e) {
-    $('avatar-info').textContent = 'Ошибка загрузки: ' + e.message;
-  }
+function haNode(parent, tag, cls, text) {
+  const node = document.createElement(tag);
+  node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  parent.appendChild(node);
+  return node;
 }
-
-function decodeImage(file) {
-  if (typeof createImageBitmap === 'function') return createImageBitmap(file);
-  // Older Safari has no createImageBitmap; decode through an <img> instead.
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const image = new Image();
-    image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
-    image.onerror = () => { URL.revokeObjectURL(url); reject(new Error('не удалось открыть файл')); };
-    image.src = url;
+function haButton(row, label, disabled, action) {
+  const button = haNode(row, 'button', 'btn secondary', label);
+  button.disabled = disabled || haSaving;
+  button.onclick = action;
+  return button;
+}
+let haPages = [], pageIndex = 0, selected = 0;
+const haSnapshot = new Map();
+const isButton = id => /^(button|input_button)\./.test(id);
+const serializeHa = () => JSON.stringify({pages:haPages});
+function unpackHa(data) {
+  if (!Array.isArray(data)) return data.pages;
+  return [{title:'Дом', cards:data.map((c,i) => ({...c, box:data.length > 5 ?
+    [i%4, Math.floor(i/4), 1, 1] : [0,i,4,1]}))}];
+}
+function haDirty() {
+  const json = serializeHa(), bytes = new TextEncoder().encode(json).length;
+  const disabled = haSaving || haSaved === null || haSaved === json;
+  $('ha-undo').disabled = disabled;
+  $('ha-apply').disabled = disabled || bytes > 3500 || haPages.some(p => !p.title.trim());
+  $('ha-bytes').textContent = (haSaved !== json ? 'Есть изменения · ' : '') + bytes + ' / 3500 байт';
+  $('ha-bytes').classList.toggle('over', bytes > 3500);
+}
+function freeBox([x,y,w,h], cards, except) {
+  return x>=0 && y>=0 && w>0 && h>0 && x+w<=4 && y+h<=5 && cards.every(c => {
+    const [a,b,u,v]=c.box;
+    return c===except || x+w<=a || a+u<=x || y+h<=b || b+v<=y;
   });
 }
-
-$('avatar-file').addEventListener('change', async (event) => {
-  const file = event.target.files[0];
-  avatarPixels = null;
-  $('avatar-upload').disabled = true;
-  if (!file) return;
-  $('avatar-status').textContent = 'Готовлю изображение…';
+function space(cards) {
+  for (let y=0;y<5;y++) for(let x=0;x<4;x++) {
+    if (freeBox([x,y,1,1],cards)) return [x,y,1,1];
+  }
+}
+function newPanel() {
+  if(haPages.length>=8) { showToast('Максимум 8 панелей',true); return false; }
+  haPages.push({title:'Панель '+(haPages.length+1),cards:[]});
+  pageIndex=haPages.length-1;
+  selected=0;
+  haCards=haPages[pageIndex].cards;
+  return true;
+}
+function addHa(id) {
+  if(!space(haCards) && !newPanel()) return;
+  selected=haCards.length;
+  haCards.push({id,name:'',box:space(haCards)});
+  drawHaCards();
+  showToast('Добавлено · '+haPages[pageIndex].title);
+}
+function placeTile(node,[x,y,w,h]) {
+  Object.assign(node.style,{left:x*166/658*100+'%',top:y*66/322*100+'%',
+    width:(w*166-6)/658*100+'%',height:(h*66-8)/322*100+'%'});
+}
+function changeBox(card,box) {
+  if(freeBox(box,haCards,card)) card.box=box;
+  else {
+    const other=haCards.find(c=>c!==card && c.box.every((n,i)=>n===box[i]));
+    if(other && card.box[2]===box[2] && card.box[3]===box[3]) {
+      other.box=card.box; card.box=box;
+    } else showToast('Нужно свободное место в пределах панели',true);
+  }
+  drawHaCards();
+}
+function dragHa(e,card,index,node) {
+  if(haSaving || !e.isPrimary || e.button!==0) return;
+  const resize=e.target.tagName==='I', r=$('ha-grid').getBoundingClientRect();
+  const [x,y,w,h]=card.box;
+  let next=card.box;
+  node.setPointerCapture(e.pointerId);
+  node.style.zIndex=3;
+  node.onpointermove=ev=>{
+    const dx=Math.round((ev.clientX-e.clientX)*658/r.width/166);
+    const dy=Math.round((ev.clientY-e.clientY)*322/r.height/66);
+    next=resize?[x,y,Math.max(1,Math.min(4-x,w+dx)),Math.max(1,Math.min(5-y,h+dy))]:
+      [Math.max(0,Math.min(4-w,x+dx)),Math.max(0,Math.min(5-h,y+dy)),w,h];
+    node.classList.toggle('invalid',!freeBox(next,haCards,card) &&
+      !haCards.some(c=>c.box.every((n,i)=>n===next[i])));
+    placeTile(node,next);
+  };
+  node.onpointerup=()=>{selected=index;changeBox(card,next);};
+  node.onpointercancel=drawHaCards;
+}
+// IDs are stored on the board. Keep aligned with Sunton's Material Symbols.
+const haIcons = [
+  ['Без значка','M5 5L19 19M5 19L19 5'],
+  ['Температура','M9 14V5a3 3 0 016 0v9a5 5 0 11-6 0M12 9v9M17 6h3M17 10h2'],
+  ['Батарея','M3 6h16v12H3zM22 10v4M12 8l-3 4h4l-3 4'],
+  ['Яркость','M12 7a5 5 0 100 10 5 5 0 000-10M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1'],
+  ['Питание','M12 2v10M6 6a9 9 0 1012 0'],
+  ['Дом','M2 11L12 2l10 9M5 9v12h5v-7h4v7h5V9'],
+  ['Замок','M5 10h14v11H5zM8 10V7a4 4 0 018 0v3M12 14v3'],
+  ['Wi-Fi','M2 8q10-9 20 0M5 12q7-7 14 0M8 16q4-4 8 0M12 20v-1'],
+  ['Музыка','M14 17V3h6v4h-6M14 17a4 4 0 11-8 0 4 4 0 018 0'],
+  ['Сердце','M12 21L4 13C-2 6 7 0 12 7C17 0 26 6 20 13Z'],
+  ['Часы','M12 2a10 10 0 100 20 10 10 0 000-20M12 6v6l4 3'],
+  ['Уведомления','M4 17h16l-2-4V9a6 6 0 00-12 0v4zM10 20q2 3 4 0'],
+  ['Звезда','M12 2l3 7 7 1-5 5 1 7-6-4-6 4 1-7-5-5 7-1z']
+];
+function drawIcon(parent,id) {
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  const path=document.createElementNS(svg.namespaceURI,'path');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('width','20');svg.setAttribute('height','20');
+  svg.setAttribute('aria-hidden','true');
+  path.setAttribute('d',haIcons[id][1]);
+  path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');
+  path.setAttribute('stroke-width','2');path.setAttribute('stroke-linejoin','round');
+  path.setAttribute('stroke-linecap','round');
+  svg.append(path);parent.append(svg);
+}
+function tileText(tile,card) {
+  const data=haCatalog.get(card.id) || haSnapshot.get(card.id);
+  const state=data?.[2] ?? '—';
+  tile.children[0].textContent=card.name || data?.[1] || card.id;
+  const press=isButton(card.id) && state!=='unavailable';
+  tile.children[1].textContent=press?'Нажать':state;
+  tile.children[1].style.color=press || ['on','home','playing'].includes(state)?'var(--ha-ink)':'';
+}
+function refreshValues() {
+  document.querySelectorAll('#ha-grid .ha-tile').forEach((node,i)=>tileText(node,haCards[i]));
+}
+async function previewHa(refresh=false) {
   try {
-    const bitmap = await decodeImage(file);
-    const canvas = document.createElement('canvas');
-    canvas.width = AVATAR_SIZE;
-    canvas.height = AVATAR_SIZE;
-    const ctx = canvas.getContext('2d');
-    const scale = Math.max(AVATAR_SIZE / bitmap.width, AVATAR_SIZE / bitmap.height);
-    const width = Math.round(bitmap.width * scale);
-    const height = Math.round(bitmap.height * scale);
-    ctx.drawImage(bitmap, Math.round((AVATAR_SIZE - width) / 2), Math.round((AVATAR_SIZE - height) / 2), width, height);
-    const source = ctx.getImageData(0, 0, AVATAR_SIZE, AVATAR_SIZE).data;
-    const out = new Uint8Array(AVATAR_SIZE * AVATAR_SIZE * 2);
-    for (let i = 0, o = 0; i < source.length; i += 4, o += 2) {
-      const value = ((source[i] >> 3) << 11) | ((source[i + 1] >> 2) << 5) | (source[i + 2] >> 3);
-      out[o] = value & 0xff;
-      out[o + 1] = value >> 8;
+    const version=haGeneration;
+    let values=await api(refresh?'POST':'GET',haPath+'/preview');
+    for(let i=0;refresh && i<4;i++) {
+      await new Promise(resolve=>setTimeout(resolve,1200));
+      if(version!==haGeneration) return;
+      values=await api('GET',haPath+'/preview');
+      if(values.length) break;
     }
-    avatarPixels = out;
-    $('avatar-upload').disabled = false;
-    $('avatar-status').textContent = 'Фото готово: ' + fmtBytes(out.length) + '. Нажмите «Загрузить на плату».';
-  } catch (e) {
-    $('avatar-status').textContent = 'Не удалось прочитать изображение: ' + e.message;
-  } finally {
-    event.target.value = '';
+    if(version!==haGeneration) return;
+    for(const {id,name,state} of values){
+      haSnapshot.set(id,[id,name,state]);
+      if(haCatalog.has(id)) haCatalog.get(id)[2]=state;
+    }
+    refreshValues();
+  } catch(e) { if(refresh) showToast(e.message,true); }
+}
+function showPanel(index) {
+  pageIndex=index; selected=0; drawHaCards();
+}
+function drawHaCards() {
+  if(!haPages.length) return;
+  const panel=haPages[pageIndex], count=haPages.length;
+  haCards=panel.cards;
+  selected=Math.max(0,Math.min(selected,haCards.length-1));
+  const card=haCards[selected];
+  const tabs=$('ha-tabs'), grid=$('ha-grid'), edit=$('ha-edit'), pager=$('ha-pager');
+  for(const box of [tabs,grid,edit,pager]) box.replaceChildren();
+  $('ha-heading').textContent=panel.title;
+  $('ha-count').textContent=haCards.length+' / 20';
+  $('ha-stats').textContent=haCards.length?'Сущностей: '+haCards.length:'Добавьте карточки в веб-панели HA';
+  haPages.forEach((page,i)=>{
+    const tab=haButton(tabs,page.title,false,()=>showPanel(i));
+    if(i===pageIndex) tab.className='btn';
+  });
+  haButton(tabs,'+ Панель',count>=8,()=>{if(newPanel()) drawHaCards();});
+  if(count>1) {
+    haButton(pager,'‹',false,()=>showPanel((pageIndex+count-1)%count));
+    haNode(pager,'span','',(pageIndex+1)+'/'+count);
+    haButton(pager,'›',false,()=>showPanel((pageIndex+1)%count));
   }
-});
-
-$('avatar-upload').addEventListener('click', async () => {
-  if (!avatarPixels) return;
-  const btn = $('avatar-upload');
-  btn.disabled = true;
-  $('avatar-status').textContent = 'Загрузка…';
-  try {
-    const response = await fetch('/api/v1/avatar', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'X-Panel-Request': '1', 'Content-Type': 'application/octet-stream' },
-      body: avatarPixels
+  haButton(pager,'↻',false,()=>previewHa(true)).title='Обновить значения активной панели платы';
+  for(let y=0;y<5;y++) for(let x=0;x<4;x++) placeTile(haNode(grid,'div','cell'),[x,y,1,1]);
+  haCards.forEach((c,i)=>{
+    const [, ,w,h]=c.box;
+    const tile=haNode(grid,'button','ha-tile'+(w===1||h>1?' stack':'')+(h>1?' big':'')+(i===selected?' chosen':''));
+    tile.disabled=haSaving;
+    placeTile(tile,c.box);
+    haNode(tile,'span','');haNode(tile,'span','');
+    tileText(tile,c);
+    if(c.icon && haIcons[c.icon]) {tile.classList.add('with-icon');drawIcon(tile,c.icon);}
+    if(i===selected) haNode(tile,'i','');
+    tile.onpointerdown=e=>dragHa(e,c,i,tile);
+    tile.onclick=e=>{if(!e.detail){selected=i;drawHaCards();}};
+  });
+  function field(label,value,max,onInput) {
+    const input=haNode(haNode(edit,'label','',label),'input','');
+    input.value=value; input.disabled=haSaving; input.maxLength=max;
+    input.oninput=()=>{onInput(input.value);haDirty();};
+    return input;
+  }
+  field('Название панели',panel.title,24,value=>{
+    panel.title=value; $('ha-heading').textContent=value;tabs.children[pageIndex].textContent=value;
+  });
+  if(card) {
+    const input=field('Подпись плитки',card.name,48,value=>{card.name=value;refreshValues();});
+    input.placeholder=haCatalog.get(card.id)?.[1] || 'Имя из HA';
+    const info=haNode(edit,'span','hint',card.id);
+    info.style.overflowWrap='anywhere';
+    haNode(edit,'span','hint','Значок · '+haIcons[card.icon||0][0]);
+    const icons=haNode(edit,'div','ha-icons');
+    haIcons.forEach(([title],id)=>{
+      const pick=haButton(icons,'',false,()=>{
+        if(id) card.icon=id;else delete card.icon;
+        drawHaCards();
+      });
+      pick.title=title;pick.setAttribute('aria-label',title);
+      pick.setAttribute('aria-pressed',String(id===(card.icon||0)));
+      drawIcon(pick,id);
     });
-    const data = await response.json().catch(() => null);
-    if (!response.ok) throw new Error((data && data.error) || ('HTTP ' + response.status));
-    $('avatar-status').textContent = 'Сохранено; перезагрузите плату, чтобы фото появилось на экране.';
-    showToast('Аватар сохранён');
-    loadAvatar();
-  } catch (e) {
-    $('avatar-status').textContent = 'Ошибка: ' + e.message;
-  } finally {
-    btn.disabled = false;
+    const size=haNode(edit,'div','row');
+    for(const [pos,label,max] of [[2,'Ширина',4],[3,'Высота',5]]) {
+      const select=haNode(haNode(size,'label','',label),'select','');
+      for(let n=1;n<=max;n++) select.add(new Option(n,n));
+      select.value=card.box[pos];select.disabled=haSaving;
+      select.onchange=()=>{
+        const box=card.box.slice();box[pos]=Number(select.value);
+        box[0]=Math.min(box[0],4-box[2]);box[1]=Math.min(box[1],5-box[3]);
+        changeBox(card,box);
+      };
+    }
+    const move=haNode(edit,'div','row');
+    for(const [label,dx,dy] of [['←',-1,0],['↑',0,-1],['↓',0,1],['→',1,0]]){
+      const [x,y,w,h]=card.box;
+      haButton(move,label,x+dx<0||y+dy<0||x+w+dx>4||y+h+dy>5,()=>changeBox(card,[x+dx,y+dy,w,h]));
+    }
+    if(count>1){
+      const target=haNode(edit,'select','');
+      target.disabled=haSaving;target.add(new Option('Перенести на…',''));
+      haPages.forEach((p,i)=>{if(i!==pageIndex)target.add(new Option(p.title,i));});
+      target.onchange=()=>{
+        if(target.value==='') return;
+        const dest=Number(target.value), list=haPages[dest].cards, box=space(list);
+        if(!box || list.some(c=>c.id===card.id)){
+          showToast('Нет места или сущность уже добавлена',true);target.value='';return;
+        }
+        haCards.splice(selected,1);card.box=box;selected=list.length;list.push(card);
+        pageIndex=dest;drawHaCards();
+      };
+    }
+    haButton(edit,'Удалить плитку',false,()=>{haCards.splice(selected,1);drawHaCards();});
+  } else haNode(edit,'span','hint','Выберите сущности в каталоге ниже.');
+  if(count>1) haButton(edit,'Удалить панель',false,()=>{
+    if(panel.cards.length && !confirm('Удалить панель вместе с её плитками?'))return;
+    haPages.splice(pageIndex,1);showPanel(Math.max(0,pageIndex-1));
+  });
+  haDirty();drawHaCatalog();
+}
+function drawHaCatalog() {
+  const list = $('ha-list');
+  list.replaceChildren();
+  const query = $('ha-search').value.trim().toLowerCase();
+  const kind=$('ha-kind').value;
+  const match=id=>!kind || (kind==='button'?isButton(id):kind==='sensor'?/^(binary_)?sensor\./.test(id):/^(light|switch|fan|input_boolean)\./.test(id));
+  const rows = [...haCatalog.values()].filter(([id, name]) => match(id) && (id + ' ' + name).toLowerCase().includes(query));
+  if (haLoading || haCatalog.size) $('ha-found').textContent =
+    (haLoading ? 'Загрузка… ' : '') + 'Найдено ' + rows.length + ' из ' + haCatalog.size;
+  for (const [id, name, state] of rows.slice(0, haLimit)) {
+    const row = haNode(list, 'div', 'station');
+    const info = haNode(row, 'div', 'info');
+    haNode(info, 'div', 'name', name + ' · ' + (isButton(id)?'Кнопка':state)).style.overflowWrap = 'anywhere';
+    haNode(info, 'div', 'url', id);
+    const added = haCards.some(c => c.id === id);
+    haButton(row, added ? 'Добавлено' : 'Добавить', added || haSaved === null,
+      () => addHa(id));
   }
-});
-
-$('avatar-clear').addEventListener('click', async () => {
-  if (!confirm('Вернуть встроенный аватар? Фото будет удалено с платы.')) return;
+  $('ha-more').hidden = rows.length <= haLimit;
+}
+function clearHaCatalog() {
+  ++haGeneration;
+  haCatalog.clear();
+  haLoading = $('ha-fetch').disabled = false;
+  $('ha-found').textContent = 'Загрузите список с сохранёнными настройками.';
+  drawHaCatalog();
+}
+$('ha-kind').onchange = $('ha-search').oninput = () => { haLimit = 25; drawHaCatalog(); };
+$('ha-more').onclick = () => { haLimit += 25; drawHaCatalog(); };
+$('ha-fetch').onclick = async () => {
+  clearHaCatalog();
+  const version = haGeneration;
+  haLoading = $('ha-fetch').disabled = true;
+  drawHaCatalog();
   try {
-    await api('DELETE', '/api/v1/avatar');
-    avatarPixels = null;
-    $('avatar-upload').disabled = true;
-    $('avatar-status').textContent = 'Сохранено; перезагрузите плату, чтобы вернулся встроенный аватар.';
-    showToast('Фото удалено');
-    loadAvatar();
+    let offset = 0;
+    while (true) {
+      const rows = await api('POST', haPath + '/entities', {offset});
+      if (version !== haGeneration) return;
+      for (const row of rows) haCatalog.set(row[0], row);
+      offset += rows.length;
+      refreshValues();
+      drawHaCatalog();
+      if (rows.length < 80) break;
+    }
+    if (!offset) $('ha-found').textContent = 'В HA нет сущностей.';
+  } catch (e) {
+    if (version === haGeneration) { clearHaCatalog(); $('ha-found').textContent = e.message; }
+  } finally {
+    if (version === haGeneration) {
+      haLoading = $('ha-fetch').disabled = false;
+      drawHaCatalog();
+    }
+  }
+};
+$('ha-undo').onclick = () => { haPages = JSON.parse(haSaved).pages; showPanel(Math.min(pageIndex,haPages.length-1)); };
+$('ha-apply').onclick = async () => {
+  haSaving = true;
+  drawHaCards();
+  try {
+    const saved = await api('PUT', haPath + '/dashboard', {pages:haPages});
+    haPages = saved.pages;
+    haSaved = serializeHa();
+    showToast('Дашборд сохранён на плате');
   } catch (e) { showToast(e.message, true); }
-});
+  finally { haSaving = false; drawHaCards(); }
+};
 
 async function loadHa() {
   try {
     const c = await api('GET', '/api/v1/home-assistant');
+    if (haSaved === null) {
+      const cards = await api('GET', haPath + '/dashboard');
+      if (haSaved === null) {
+        haPages = unpackHa(cards);
+        haSaved = serializeHa();
+        previewHa();
+        drawHaCards();
+      }
+    }
     $('ha-url').value = c.url || '';
     $('ha-token').value = '';
     $('ha-token-state').textContent = c.has_token ? 'Токен сохранён на устройстве (не отображается).' : 'Токен не задан.';
@@ -695,6 +1155,9 @@ $('ha-save').addEventListener('click', async () => {
     $('ha-token').value = '';
     $('ha-result').textContent = '';
     showToast('Настройки Home Assistant сохранены');
+    haSnapshot.clear();
+    clearHaCatalog();
+    refreshValues();
     loadHa();
   } catch (e) { showToast(e.message, true); }
 });
@@ -703,6 +1166,9 @@ $('ha-clear').addEventListener('click', async () => {
   try {
     await api('PUT', '/api/v1/home-assistant', { token: '' });
     showToast('Токен удалён');
+    haSnapshot.clear();
+    clearHaCatalog();
+    refreshValues();
     loadHa();
   } catch (e) { showToast(e.message, true); }
 });
@@ -832,9 +1298,11 @@ function stationKey(name) {
 function fillQuality(select, variants, current) {
   select.textContent = '';
   for (const s of variants) {
-    if (s.bitrate > 0 && s.bitrate <= 128 && !Array.from(select.options).some(o => o.value === s.url)) {
-      select.add(new Option(qualityLabel(s), s.url));
-    }
+    if (!(s.bitrate > 0 && s.bitrate <= 128) || !s.url) continue;
+    const label = qualityLabel(s);
+    const existing = Array.from(select.options).find(o => o.value === s.url || o.text === label);
+    if (!existing) select.add(new Option(label, s.url));
+    else if (s.url === current) existing.value = current;
   }
   if (!select.options.length) select.add(new Option('Нет проверенных потоков', ''));
   select.disabled = select.options.length < 2;
@@ -971,8 +1439,8 @@ async function searchStations() {
       groups.get(key).push(s);
     }
     for (const variants of groups.values()) {
-      let station = variants[0];
       let saved = variants.find(s => s.saved);
+      let station = saved || variants[0];
       const select = document.createElement('select');
       select.setAttribute('aria-label', 'Качество ' + station.name);
       fillQuality(select, variants, station.url);
@@ -1177,16 +1645,17 @@ document.querySelectorAll('nav button').forEach((button) => {
     activeTab = button.dataset.tab;
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b === button));
     document.querySelectorAll('.tab').forEach(tab => tab.classList.toggle('active', tab.id === 'tab-' + activeTab));
-    if (activeTab === 'device') { loadStatus(); loadWakeWord(); loadAvatar(); }
-    if (activeTab === 'ha') loadHa();
+    if (activeTab === 'device') { loadStatus(); loadWakeWord(); }
+    if (activeTab === 'ha') { loadHa(); if (haSaved && haCards.length) previewHa(true); }
     if (activeTab === 'radio') { loadStations(); loadPlayback(); }
+    if (activeTab === 'radar') loadRadar();
     if (activeTab === 'weather') loadWeather();
   });
 });
 
 loadStatus();
+loadTimers();
 loadWakeWord();
-loadAvatar();
 loadHa();
 loadStations();
 loadWeather();

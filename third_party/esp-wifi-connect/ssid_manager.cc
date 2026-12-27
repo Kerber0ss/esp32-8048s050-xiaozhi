@@ -149,6 +149,10 @@ void SsidManager::SetDefaultSsid(int index) {
 
 std::vector<uint8_t> SsidManager::GetSavedChannels() const {
     std::vector<uint8_t> channels;
+    // A new default SSID may be on a channel absent from the old list.
+    if (!ssid_list_.empty() && !ssid_list_.front().channel) {
+        return channels;
+    }
     for (const auto& item : ssid_list_) {
         if (item.channel == 0) {
             continue;

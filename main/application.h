@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -161,7 +162,14 @@ private:
     DeviceStateMachine state_machine_;
     ListeningMode listening_mode_ = kListeningModeAutoStop;
     AecMode aec_mode_ = kAecOff;
+    // Callbacks publish only the latest result. The main task owns the visible alert.
+    std::optional<std::string> pending_protocol_status_;
     std::string last_error_message_;
+    int64_t error_until_us_ = 0;
+    void QueueProtocolStatus(const std::string& error);
+    void HandleProtocolStatus();
+    TickType_t ErrorWaitTicks() const;
+    void ExpireProtocolError();
     std::string startup_wake_word_hint_message_;
     AudioService audio_service_;
     NotifyPlayer notify_player_;

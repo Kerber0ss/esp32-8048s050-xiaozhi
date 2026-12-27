@@ -2,7 +2,6 @@
 
 import os
 import pathlib
-import re
 import shlex
 import shutil
 import subprocess
@@ -223,12 +222,11 @@ class RadioQueryTests(unittest.TestCase):
 class RadioWiringTests(unittest.TestCase):
     def test_panel_registers_the_playback_endpoints_within_its_handler_limit(self):
         server = PANEL_SERVER.read_text()
-        table = server[server.index("const HandlerEntry kHandlers[]") :]
-        entries = len(re.findall(r'\{"[^"]+", HTTP_', table))
-        limit = int(re.search(r"config\.max_uri_handlers = (\d+);", server).group(1))
-        self.assertLessEqual(entries, limit, "handler table exceeds max_uri_handlers")
-        for path in ("/api/v1/radio/playback", "/api/v1/radio/play", "/api/v1/radio/stop"):
-            self.assertIn('"' + path + '"', server)
+        table = server.split("const HandlerEntry kHandlers[] = {", 1)[1].split("};", 1)[0]
+        self.assertIn("config.max_uri_handlers = sizeof(kHandlers) / sizeof(kHandlers[0]);", server)
+        for path in ("/api/v1/radio/playback", "/api/v1/radio/play", "/api/v1/radio/stop",
+                     "/api/v1/home-assistant/entities", "/api/v1/home-assistant/dashboard"):
+            self.assertIn('"' + path + '"', table)
 
     def test_panel_ui_drives_the_playback_api(self):
         ui = PANEL_UI.read_text()
@@ -260,12 +258,13 @@ class RadioWiringTests(unittest.TestCase):
         for box in ("mod-radio", "mod-weather", "mod-ha"):
             self.assertIn('id="' + box + '"', ui)
 
-    def test_idle_screen_widgets_obey_the_panel_switches(self):
+    def test_retired_widgets_do_not_hide_radio(self):
         ui = PANEL_UI.read_text()
         for box in ("w-weather", "w-radio"):
-            self.assertIn('id="' + box + '"', ui)
+            self.assertNotIn(box, ui)
         board = (ROOT / "main/boards/sunton/esp32-8048s050c/sunton_voice_board.cc").read_text()
-        self.assertIn("modules_.radio_widget", board)
+        self.assertNotIn("radio_widget", board)
+        self.assertIn("radio_enabled = modules_.radio;", board)
         self.assertIn("EnsureStationListLocked", board)
         self.assertIn("OnRadioPageClicked", board)
         self.assertIn("ShowPageLocked", board)
@@ -275,15 +274,16 @@ class RadioWiringTests(unittest.TestCase):
     def test_home_assistant_page_has_entities_and_toggle(self):
         board = (ROOT / "main/boards/sunton/esp32-8048s050c/sunton_voice_board.cc").read_text()
         self.assertIn("RefreshHaPageLocked", board)
-        self.assertIn("ha::Toggle", board)
+        self.assertIn("ha::RefreshAsync(entity_id)", board)
         client = (ROOT / "main/home_assistant/ha_client.cc").read_text()
-        self.assertIn("/api/states", client)
+        self.assertIn('Request("/api/template"', client)
         self.assertIn("/api/services/", client)
         self.assertIn('"home_assistant/ha_client.cc"', (ROOT / "main/CMakeLists.txt").read_text())
 
-    def test_clock_shows_the_date_next_to_the_time(self):
+    def test_clock_shows_only_hours_and_minutes(self):
         display = (ROOT / "main/display/lvgl_display/lvgl_display.cc").read_text()
-        self.assertIn('"%H:%M  %d.%m.%Y"', display)
+        self.assertIn('"%H:%M"', display)
+        self.assertNotIn("%d.%m.%Y", display)
 
     def test_starter_station_is_inserted_once(self):
         application = APPLICATION.read_text()

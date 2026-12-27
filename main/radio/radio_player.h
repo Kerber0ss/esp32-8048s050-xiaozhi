@@ -20,6 +20,8 @@ enum class State {
 
 struct Status {
     State state = State::kStopped;
+    bool local = false;
+    bool held = false;
     std::string station_id;
     std::string name;
     std::string url;
@@ -53,6 +55,10 @@ public:
     bool IsActive();
 
     Status GetStatus();
+    Status GetMusicStatus();
+    bool PlayFile(const std::string& path, std::string* error);
+    void HoldFile(bool hold);
+    void StopFile();
 
     // Called once per successful start, after the first decoded audio, on the
     // player task. Used to remember a station found by voice.
@@ -62,7 +68,8 @@ public:
 private:
     RadioPlayer() = default;
 
-    bool Start(const panel::RadioStation& station, std::string* error);
+    bool Start(const panel::RadioStation& station, std::string* error, bool local = false,
+               size_t offset = 0);
     void Run(const panel::RadioStation& station);
     void SetState(State state, const std::string& error = {});
 
@@ -70,6 +77,10 @@ private:
     Status status_;
     panel::RadioStation pending_;
     panel::RadioStation resume_;
+    bool local_ = false;
+    bool resume_local_ = false;
+    std::atomic<bool> hold_{false};
+    std::atomic<size_t> offset_{0};
     bool paused_ = false;
     bool auto_resume_ = false;
     std::atomic<bool> stop_requested_{false};

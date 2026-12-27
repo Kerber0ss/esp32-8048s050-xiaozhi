@@ -156,6 +156,7 @@ config SUNTON_DIAG_MIC
 
 config SUNTON_VOICE
     bool "Enable the Sunton full XiaoZhi voice application"
+    select LV_USE_COLOR_FILTER
     depends on BOARD_TYPE_SUNTON_ESP32_8048S050C
     default n
 
