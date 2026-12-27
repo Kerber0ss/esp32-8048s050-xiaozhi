@@ -29,7 +29,9 @@ struct Snapshot {
     int alerts_ms = 0, targets_ms = 0;
     bool valid = false;
 };
-bool Parse(std::string_view body, Snapshot& out, double now, int district = 0);
+enum class Feed { Alerts, Threats };
+// Decode each feed once into a new snapshot. Only a complete feed gets a lifetime.
+bool Parse(Feed feed, std::string_view body, Snapshot& out, int64_t now);
 void Paint(uint16_t* pixels, const Snapshot& data, bool alerts, bool targets);
 void RadarIcon(uint16_t* pixels, uint16_t bg, uint16_t fg);
 }  // namespace radar

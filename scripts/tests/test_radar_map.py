@@ -12,15 +12,15 @@ TEST = r'''
 #include "radar/map.h"
 using namespace radar;
 int main() {
-    std::string prefix = R"({"generatedAt":1800000000,
-        "sources":{"alerts":{"fresh":true,"age":4},
-        "targets":{"fresh":true,"age":1,"ttl":30,"snapshotAge":22}},
-        "districts":[],"regions":[{"id":"oblast:волинська","level":"red"}],"targets":[)";
-    std::string item = R"({"kind":"missile","lat":49,"lon":30,"heading":90})";
+    std::string alerts=R"({"updatedAt":"2027-01-15T07:50:00.961939968Z",
+        "raions":[],"oblasts":[{"key":"волинська","level":"red"}]})";
+    std::string prefix = R"({"serverTime":"2027-01-15T08:00:00.123Z","threats":[)";
+    std::string item = R"({"type":"missile","lat":49,"lon":30,"heading":90})";
     auto json = prefix + item + R"(,{"areaOnly":true},{"lon":999,"lat":48}]})";
     Snapshot data;
-    assert(Parse(json,data,1800000002));
-    assert(data.alerts_ms==24000 && data.targets_ms==6000);
+    assert(Parse(Feed::Alerts,alerts,data,1800000002));
+    assert(Parse(Feed::Threats,json,data,1800000002));
+    assert(data.alerts_ms==30000 && data.targets_ms==28000);
     assert(data.levels[3]==Level::Red);
     assert(data.n==1 && data.area==1 && data.skipped==1);
     assert(data.markers[0].kind==Kind::Missile && data.markers[0].heading==90);
@@ -37,16 +37,21 @@ int main() {
     int options=0;
     for(int i=1;Parent(i);++i) options+=IsDistrict(i);
     assert(options==138);
-    std::string local=R"({"generatedAt":1800000000,
-        "sources":{"alerts":{"fresh":true,"age":0},"targets":{"fresh":true,"age":0}},
-        "regions":[],"districts":[{"id":"raion:конотопський","level":"red",
-        "alerts":[{"level":"red","since":"2027-01-15T05:38:00.121Z"}]}],
-        "targets":[{"districtId":"raion:конотопський","kind":"drone","count":3,"lat":49,"lon":30},
-        {"districtId":"raion:конотопський","kind":"missile","count":null,"lat":48,"lon":28},
-        {"kind":"recon","districtId":null,"areaOnly":true},
-        {"kind":"drone","districtId":"other","count":12,"lat":49,"lon":32}]})";
+    std::string local=R"({"updatedAt":"2027-01-15T08:00:00Z",
+        "oblasts":[],"raions":[{"key":"конотопський","level":"red",
+        "since":"2027-01-15T05:38:00.121Z"}]})";
+    std::string tracks=prefix+R"({"regionKey":"конотопський","type":"uav","count":3,"lat":49,"lon":30},
+        {"regionKey":"конотопський","type":"missile","count":null,"lat":48,"lon":28},
+        {"type":"recon","regionKey":"конотопський","areaOnly":true},
+        {"type":"uav","regionKey":"конотопський","status":"resolved"},
+        {"type":"uav","regionKey":"конотопський","status":"stale"},
+        {"type":"mig31k","regionKey":"конотопський","advisory":true},
+        {"type":"uav","regionKey":"other","count":12,"lat":49,"lon":32}]})";
     Snapshot detail;
-    assert(Parse(local,detail,1800000000,district));
+    detail.district=district;
+    assert(Parse(Feed::Alerts,local,detail,1800000000));
+    assert(Parse(Feed::Threats,tracks,detail,1800000000));
+    assert(detail.n==3 && detail.area==1);
     assert(detail.total==4 && detail.drones==3 && detail.missiles==1);
     assert(detail.level==Level::Red && (detail.generated-detail.since)/60==142);
     assert(detail.markers[0].heading==-1);
@@ -59,16 +64,24 @@ int main() {
         assert(a[p+dir*6]==a[p] && a[p-dir*5]!=a[p]);
     }
     Snapshot stale;
-    assert(Parse(json,stale,1800000032));
+    assert(!Parse(Feed::Threats,json,stale,1800000032));
     assert(!stale.alerts_ms && !stale.targets_ms);
     Snapshot bad;
-    assert(!Parse(json+"garbage",bad,0));
-    assert(!Parse("{}",bad,0));
-    assert(!Parse(std::string(30,'[')+std::string(30,']'),bad,0));
-    assert(!Parse(prefix+item,bad,0));
+    assert(!Parse(Feed::Threats,json+"garbage",bad,0));
+    assert(!Parse(Feed::Threats,"{}",bad,0));
+    assert(!Parse(Feed::Threats,std::string(30,'[')+std::string(30,']'),bad,0));
+    assert(!Parse(Feed::Threats,prefix+item,bad,0));
+    Snapshot partial;
+    partial.district=district;
+    assert(Parse(Feed::Alerts,alerts,partial,1800000000));
+    assert(!Parse(Feed::Threats,"{}",partial,1800000000));
+    assert(partial.valid && partial.level==Level::Clear && !partial.targets_ms);
+    Snapshot unknown;
+    assert(!Parse(Feed::Alerts,R"({"updatedAt":"2027-01-15T08:00:00Z","raions":[{"key":"missing","level":"red"}],"oblasts":[]})",unknown,1800000000));
+    assert(!unknown.valid);
     Snapshot full;
     for(int i=0;i<130;++i) prefix+=item+",";
-    assert(Parse(prefix+item+"]}",full,0));
+    assert(Parse(Feed::Threats,prefix+item+"]}",full,0));
     assert(full.n==128 && full.skipped==3);
 }
 '''

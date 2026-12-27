@@ -387,7 +387,7 @@ public:
 
     void SetupUI() override {
         // Mirror the base-class guard: a duplicate call must not stack a
-        // second avatar, timer and tap overlay on top of the first one.
+        // second avatar and timer on top of the first one.
         if (IsSetupUICalled()) {
             ESP_LOGW(kTag, "SetupUI() called multiple times, skipping duplicate call");
             return;
@@ -395,24 +395,13 @@ public:
         RgbLcdDisplay::SetupUI();
         DisplayLockGuard lock(this);
         if (!lock) {
-            ESP_LOGW(kTag, "SetupUI(): display lock timeout; avatar and tap overlay skipped");
+            ESP_LOGW(kTag, "SetupUI(): display lock timeout; widgets skipped");
             return;
         }
         ApplyChromeLocked();
-        // Build the avatar before the tap-to-talk overlay so the overlay, the
-        // status/chat widgets above it and the pairing screen keep their order.
+        // Page content and navigation are fixed. Only the portrait handles talk taps.
+        lv_obj_remove_flag(lv_screen_active(), LV_OBJ_FLAG_SCROLLABLE);
         CreateAvatarLocked();
-        // The whole screen is a tap-to-talk surface for the first voice profile.
-        auto* overlay = lv_obj_create(lv_screen_active());
-        lv_obj_remove_style_all(overlay);
-        lv_obj_set_pos(overlay, 0, 0);
-        lv_obj_set_size(overlay, LV_HOR_RES, LV_VER_RES);
-        lv_obj_add_flag(overlay, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_style_bg_opa(overlay, LV_OPA_TRANSP, 0);
-        lv_obj_add_event_cb(overlay, OnScreenClicked, LV_EVENT_CLICKED, nullptr);
-        // Widgets go above the overlay so station rows win their own taps; the
-        // empty screen keeps the tap-to-talk behavior.
         CreateWidgetsLocked();
         widgets_timer_ = lv_timer_create(OnWidgetsTimer, kWidgetsTimerPeriodMs, this);
         spectrum_timer_ = lv_timer_create(OnSpectrumTimer, 140, this);
@@ -646,7 +635,7 @@ private:
                               LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_row(panel, 20, 0);
         lv_obj_set_scrollbar_mode(panel, LV_SCROLLBAR_MODE_OFF);
-        // Clickable so taps do not reach the tap-to-talk overlay below.
+        // Clickable so taps do not reach the portrait below.
         lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
 
@@ -708,8 +697,7 @@ private:
         lv_obj_set_size(avatar_box_, kAvatarCanvas, kAvatarCanvas);
         lv_obj_set_pos(avatar_box_, 0, 0);
         lv_obj_remove_flag(avatar_box_, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(avatar_box_, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(avatar_box_, OnScreenClicked, LV_EVENT_CLICKED, nullptr);
+        lv_obj_remove_flag(avatar_box_, LV_OBJ_FLAG_CLICKABLE);
 
         auto* base = lv_img_create(avatar_box_);
         auto* blink_l = lv_img_create(avatar_box_);
@@ -1132,6 +1120,7 @@ private:
                 lv_obj_set_parent(emoji_box_, avatar_card_);
             }
             lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_set_style_bg_opa(emoji_box_, LV_OPA_TRANSP, 0);
             lv_obj_set_size(emoji_box_, kAvatarArt, kAvatarArt);
             lv_obj_center(emoji_box_);
@@ -1212,9 +1201,9 @@ private:
                                     : MakeLabel(button, kIcons[i], IconFont(), kMutedHex);
             if (i == 4 && rail_icons_[i]) {
                 lv_canvas_set_buffer(rail_icons_[i], radar_icon_, 31, 31, LV_COLOR_FORMAT_RGB565);
-                lv_obj_remove_flag(rail_icons_[i], LV_OBJ_FLAG_CLICKABLE);
             }
             if (rail_icons_[i] != nullptr) {
+                lv_obj_remove_flag(rail_icons_[i], LV_OBJ_FLAG_CLICKABLE);
                 lv_obj_center(rail_icons_[i]);
             }
             lv_obj_set_user_data(button, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
@@ -1314,8 +1303,9 @@ private:
         if (self == nullptr || button == nullptr) {
             return;
         }
-        self->ShowPageLocked(
-            static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(button))));
+        int page = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(button)));
+        ESP_LOGI(kTag, "Navigation tap page=%d", page);
+        self->ShowPageLocked(page);
     }
 
     // ---- chat page: avatar stays in the center, weather card on the right ----
@@ -1330,8 +1320,7 @@ private:
         lv_obj_set_size(page_chat_, LV_HOR_RES - kContentX, LV_VER_RES - kContentY);
         lv_obj_set_style_bg_opa(page_chat_, LV_OPA_TRANSP, 0);
         lv_obj_remove_flag(page_chat_, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(page_chat_, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(page_chat_, OnScreenClicked, LV_EVENT_CLICKED, nullptr);
+        lv_obj_remove_flag(page_chat_, LV_OBJ_FLAG_CLICKABLE);
 
         // Rounded frame for the avatar; the emoji box is reparented into it by
         // ApplyAvatarLayoutLocked().
@@ -1349,7 +1338,7 @@ private:
             lv_obj_set_style_border_color(avatar_card_, lv_color_hex(kAccentDeepHex), 0);
             lv_obj_set_style_pad_all(avatar_card_, 0, 0);
             lv_obj_add_flag(avatar_card_, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_add_event_cb(avatar_card_, OnScreenClicked, LV_EVENT_CLICKED, nullptr);
+            lv_obj_add_event_cb(avatar_card_, OnPortraitClicked, LV_EVENT_CLICKED, this);
             lv_obj_remove_flag(avatar_card_, LV_OBJ_FLAG_SCROLLABLE);
         }
 
@@ -2183,7 +2172,12 @@ private:
             return l;
         };
         radar_name_ = label("", 12, 385, kTextHex);
-        radar_time_ = label("", 454, 385, kMutedHex);
+        if (radar_name_) {
+            lv_obj_set_width(radar_name_, 375);
+            lv_label_set_long_mode(radar_name_, LV_LABEL_LONG_DOT);
+        }
+        radar_time_ = label("", 398, 385, kMutedHex);
+        label("neptun.in.ua", 574, 385, kMutedHex);
         radar_status_ = label("", 568, 10, kTextHex);
         if (radar_status_) {
             lv_obj_set_width(radar_status_, 116);
@@ -2280,8 +2274,8 @@ private:
                                   0);
         lv_obj_set_style_text_color(radar_status_, lv_color_hex(known ? 0x101c29 : 0xffffff), 0);
         lv_label_set_text(radar_name_, data.district ? radar::AreaName(data.district)
-                                       : waiting ? ""
-                                                 : "Выберите район в веб-панели, вкладка «Радар»");
+                                       : waiting     ? ""
+                                                     : "Выберите район в веб-панели");
         const int values[] = {data.total,  data.drones, data.missiles,
                               data.planes, data.bombs,  data.other};
         for (int i = 0; i < 6; ++i) {
@@ -3015,6 +3009,36 @@ private:
         });
     }
 
+    bool checked_touch_ = false;
+
+    // Probe the actual LVGL hierarchy once, without triggering actions or changing pages.
+    void CheckTouchTargetsLocked() {
+        auto* screen = lv_screen_active();
+        lv_obj_update_layout(screen);
+        auto hit = [&](int x, int y) {
+            lv_point_t p{x, y};
+            auto* hit = lv_indev_search_obj(lv_layer_sys(), &p);
+            if (!hit)
+                hit = lv_indev_search_obj(lv_layer_top(), &p);
+            return hit ? hit : lv_indev_search_obj(screen, &p);
+        };
+        int passed = 0, tested = 0;
+        for (auto* button : rail_buttons_) {
+            if (!button || lv_obj_has_flag(button, LV_OBJ_FLAG_HIDDEN))
+                continue;
+            lv_area_t rect;
+            lv_obj_get_coords(button, &rect);
+            for (int x : {kRailX + 8, kRailX + kRailWidth / 2, kRailX + kRailWidth - 9}) {
+                ++tested;
+                if (hit(x, (rect.y1 + rect.y2) / 2) == button)
+                    ++passed;
+            }
+        }
+        ESP_LOGI(
+            kTag, "Touch check: rail %d/%d, portrait %d", passed, tested,
+            hit(kContentX + kAvatarCardWidth / 2, kContentY + kContentHeight / 2) == avatar_card_);
+    }
+
     void TickWidgets() {
         WifiPicker::Tick();
         if (wifi_list_ && !lv_obj_has_flag(wifi_list_, LV_OBJ_FLAG_HIDDEN) &&
@@ -3036,6 +3060,10 @@ private:
                 ShowPageLocked(0);
             }
             return;
+        }
+        if (!checked_touch_ && page_index_ == 0) {
+            CheckTouchTargetsLocked();
+            checked_touch_ = true;
         }
         const panel::ModuleFlags flags = panel::PanelStorage::GetInstance().GetModules();
         const bool changed = flags.radio != modules_.radio || flags.weather != modules_.weather ||
@@ -3132,8 +3160,18 @@ private:
         }
     }
 
-    static void OnScreenClicked(lv_event_t* event) {
-        (void)event;
+    static void OnPortraitClicked(lv_event_t* event) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(event));
+        auto* input = lv_event_get_indev(event);
+        if (!input || !self || self->page_index_ != 0 ||
+            lv_event_get_target(event) != self->avatar_card_)
+            return;
+        lv_point_t point{};
+        lv_indev_get_point(input, &point);
+        if (point.x < kContentX || point.x >= kContentX + kAvatarCardWidth || point.y < kContentY ||
+            point.y >= kContentY + kContentHeight)
+            return;
+        ESP_LOGI(kTag, "Portrait tap (%d,%d)", int(point.x), int(point.y));
         auto& app = Application::GetInstance();
         const DeviceState state = app.GetDeviceState();
         if (state == kDeviceStateStarting) {

@@ -7,10 +7,11 @@ namespace radar {
 struct RefreshSchedule {
     int64_t last_start = -1;
     int64_t retry_after = 0;
+    int64_t earliest = 0;
     bool busy = false;
 
     bool Begin(int64_t now, bool visible, bool opening) {
-        if (busy)
+        if (busy || now < earliest)
             return false;
         const auto interval = visible ? 15000 : 120000;
         if (!opening && last_start >= 0 && (now - last_start < interval || now < retry_after))
@@ -21,6 +22,7 @@ struct RefreshSchedule {
     }
     void Finish(int64_t now, bool ok) {
         busy = false;
+        earliest = now + 5000;  // NEPTUN REST minimum, even on repeated page entry.
         retry_after = ok ? 0 : now + 30000;
     }
     void Invalidate() {

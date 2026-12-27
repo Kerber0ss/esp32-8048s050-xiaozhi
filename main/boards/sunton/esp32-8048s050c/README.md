@@ -103,12 +103,11 @@ mono/left, GPIO11/12/13, continuous clock with 2 s warmup and a DC blocker).
 Both I2S clocks stay running: the speaker channel keeps sending zeros via
 `auto_clear_after_cb`, and the microphone channel avoids the startup drift
 measured on the bench. The microphone is converted from 24-bit to signed
-16-bit with a 76 Hz high-pass filter. A transparent full-screen overlay
+16-bit with a 76 Hz high-pass filter. Only the avatar card on the chat page
 toggles the conversation on touch (`ToggleChatState`). The first boot enters
 the Wi-Fi configuration AP (`Xiaozhi-XXXX`) at `http://192.168.4.1`.
 Wake word starts in idle and the startup hint shows the selected phrase (for
-example “Скажите «Jarvis», чтобы разбудить меня.”); tapping the screen still
-toggles a conversation at any time.
+example “Скажите «Jarvis», чтобы разбудить меня.”); tap the portrait to start or interrupt a conversation.
 
 The configuration portal uses the local override in
 `third_party/esp-wifi-connect` (`override_path` in `main/idf_component.yml`): it
@@ -160,11 +159,12 @@ does not expose the pairing code; it is shown on the device display only
 
 ## Radar
 
-The radar button uses the NEPTUN map embedded by HA, independently of HA
-credentials. Configure the local build in ignored `main/radar/local_endpoint.h`
-with `#define RADAR_STATE_URL "https://your-map-host/api/state"`. Without
-that setting there is no network request. The server must provide the same
-regions, districts, targets, generatedAt and sources fields as the map.
+The station requests the [official NEPTUN API](https://neptun.in.ua/developers)
+directly over HTTPS. The alerts and threats feeds are read sequentially in
+one background worker. Each feed has a separate validity window. A failed
+request must never turn an unavailable alert status into an all-clear.
+No HA credentials, proxy or local endpoint header are required. Existing
+district selections continue to use the stored oblast and raion keys.
 Regenerate the compact geometry with
 `python3 scripts/radar_geometry.py ukraine.geojson > main/radar/geometry.inc`
 using Pillow and the corresponding map's `/ukraine.geojson`.
@@ -223,8 +223,7 @@ a dedicated pairing screen instead of the usual chat UI:
 - The voice scenario is unchanged: the activation prompt and the digit sounds
   still play. On this path the code itself is not logged to UART and is not
   added to the web panel.
-- While the screen is up, a tap on it does not start a conversation; the
-  tap-to-talk overlay stays covered until the screen closes.
+- The pairing screen intercepts taps until it closes.
 - User scenario: open `xiaozhi.me/console` on a phone or computer, sign in,
   add the device and enter the displayed code.
 - The screen closes when the binding is confirmed (activation completes), when
@@ -257,7 +256,7 @@ widgets themselves:
   with `python3 scripts/gen_sunton_avatar.py` (or verify them with `--check`);
   `scripts/tests/test_sunton_avatar.py` keeps sources and binaries in sync.
 - `SuntonLcdDisplay` places the avatar inside `emoji_box_`, so the clock,
-  status bar, chat text, tap-to-talk overlay and the pairing screen keep their
+  status bar, chat text and the pairing screen keep their
   z-order and behaviour. One 50 ms LVGL timer drives everything: lids swap on
   a randomised 2.5–5.5 s schedule for ~140–180 ms, and the mouth follows the
   speaker level published lock-free by `SuntonAudioCodec::Write` (per-mille RMS
@@ -281,7 +280,7 @@ python3 scripts/build.py sunton/esp32-8048s050c --name esp32-8048s050c-voice --l
 On the board, UART logs `SuntonVoice: Built-in avatar enabled (320x320)` during
 startup. Verify on the main screen: the portrait replaces the robot glyph; it
 blinks periodically without touching the clock, status or chat text; tapping
-still toggles the conversation; during a spoken answer the mouth follows the
+the portrait toggles the conversation; during a spoken answer the mouth follows the
 voice and closes in the pauses; after the answer the mouth stays closed. The
 first-pairing screen still covers everything, and the diagnostic variants are
 byte-for-byte unaffected (the resources are voice-only).

@@ -12,12 +12,6 @@
 #include <mutex>
 #include "board.h"
 #include "panel/panel_storage.h"
-#if __has_include("local_endpoint.h")
-#include "local_endpoint.h"
-#else
-#define RADAR_STATE_URL ""
-#endif
-
 namespace radar {
 namespace {
 std::mutex guard;
@@ -27,9 +21,9 @@ unsigned revision = 0;
 
 int64_t millisNow() { return esp_timer_get_time() / 1000; }
 
-bool Fetch(Snapshot& out) {
-    if (!RADAR_STATE_URL[0])
-        return false;
+bool Fetch(Feed feed, Snapshot& out) {
+    const char* url = feed == Feed::Alerts ? "https://neptun.in.ua/api/v1/alerts"
+                                           : "https://neptun.in.ua/api/v1/threats";
     auto net = Board::GetInstance().GetNetwork();
     if (!net)
         return false;
@@ -38,10 +32,12 @@ bool Fetch(Snapshot& out) {
         return false;
     http->SetTimeout(6000);
     http->SetHeader("Accept", "application/json");
-    http->SetHeader("Cache-Control", "no-cache");
-    if (!http->Open("GET", RADAR_STATE_URL))
+    http->SetHeader("Accept-Encoding", "identity");
+    if (!http->Open("GET", url))
         return false;
     auto status = http->GetStatusCode();
+    ESP_LOGI("Radar", "NEPTUN %s HTTP %d", feed == Feed::Alerts ? "alerts" : "threats",
+             status ? int(*status) : 0);
     constexpr size_t limit = 256 * 1024;
     if (status && *status == 200) {
         std::unique_ptr<char, decltype(&heap_caps_free)> body(
@@ -55,8 +51,7 @@ bool Fetch(Snapshot& out) {
                 break;
             if (!*n) {
                 http->Close();
-                auto key = panel::PanelStorage::GetInstance().GetRadarDistrict();
-                return Parse({body.get(), length}, out, time(nullptr), AreaIndex(key));
+                return Parse(feed, {body.get(), length}, out, time(nullptr));
             }
             length += *n;
         }
@@ -68,7 +63,14 @@ void Worker(void* arg) {
     {
         const auto version = static_cast<unsigned>(reinterpret_cast<uintptr_t>(arg));
         std::unique_ptr<Snapshot> data(new (std::nothrow) Snapshot{});
-        bool ok = data && Fetch(*data);
+        if (data)
+            data->district = AreaIndex(panel::PanelStorage::GetInstance().GetRadarDistrict());
+        bool alerts = data && Fetch(Feed::Alerts, *data);
+        auto received = millisNow();
+        bool targets = data && Fetch(Feed::Threats, *data);
+        if (alerts)
+            data->alerts_ms = std::max<int64_t>(0, data->alerts_ms - (millisNow() - received));
+        bool ok = alerts || targets;
         const bool fresh = ok && (data->alerts_ms || data->targets_ms);
         ESP_LOGI("Radar", "Refresh %s", fresh ? "OK" : "unavailable");
         std::lock_guard<std::mutex> lock(guard);
@@ -97,7 +99,7 @@ void DistrictChanged(int district) {
 void Poll(Frame* frame, bool opening) {
     std::lock_guard<std::mutex> lock(guard);
     auto now = millisNow();
-    if (RADAR_STATE_URL[0] && schedule.Begin(now, frame != nullptr, opening)) {
+    if (schedule.Begin(now, frame != nullptr, opening)) {
         auto* arg = reinterpret_cast<void*>(static_cast<uintptr_t>(revision));
         if (xTaskCreate(Worker, "radar", 12288, arg, 1, nullptr) != pdPASS) {
             schedule.Finish(now, false);

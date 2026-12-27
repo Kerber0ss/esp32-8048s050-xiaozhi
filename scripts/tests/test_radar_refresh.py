@@ -22,17 +22,18 @@ int main() {
     assert(!s.Begin(134999, false, false));
     assert(s.Begin(135000, false, false));
     s.Finish(136000, true);
-    assert(s.Begin(137000, true, true));          // entering forces refresh
-    s.Finish(138000, false);
+    assert(!s.Begin(137000, true, true));
+    assert(s.Begin(141000, true, true));          // entering forces refresh
+    s.Finish(142000, false);
     assert(!s.Begin(152000, true, false));
-    assert(s.Begin(168000, true, false));         // retry after 30 s
+    assert(s.Begin(172000, true, false));         // retry after 30 s
     s.Invalidate();                               // changed district
-    assert(!s.Begin(168500, true, false));
-    s.Finish(169000, false);
-    assert(s.Begin(170000, true, false));
-    s.Finish(171000, false);
+    assert(!s.Begin(172500, true, false));
+    s.Finish(173000, false);
+    assert(s.Begin(178000, true, false));
+    s.Finish(179000, false);
     assert(!s.Begin(210000, false, false));       // even errors respect background cadence
-    assert(s.Begin(290000, false, false));
+    assert(s.Begin(298000, false, false));
 
     radar::OpeningPreview p;
     assert(!p.Show(true, 1, 10000, 10000, false));

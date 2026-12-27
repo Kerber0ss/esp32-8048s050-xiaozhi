@@ -17,20 +17,6 @@ std::string_view str(const cJSON* obj, const char* key) {
     const char* s = cJSON_GetStringValue(field(obj, key));
     return s ? s : "";
 }
-int lifetime(const cJSON* source, double elapsed, bool target) {
-    double age = number(source, "age");
-    if (!cJSON_IsTrue(field(source, "fresh")) || !(age >= 0 && age < 30))
-        return 0;
-    double left = 30 - age;
-    auto snapshot = field(source, "snapshotAge");
-    if (target && snapshot && !cJSON_IsNull(snapshot)) {
-        double ttl = number(source, "ttl"), a = cJSON_GetNumberValue(snapshot);
-        if (!(a >= 0 && ttl > a && std::isfinite(ttl)))
-            return 0;
-        left = std::min(left, ttl - a);
-    }
-    return int(std::max(0., left - elapsed) * 1000);
-}
 // NEPTUN uses UTC ISO 8601 with optional fractional seconds. Avoid mktime,
 // which applies the device timezone and can shift the start by hours.
 int64_t utc(std::string_view text) {
@@ -67,36 +53,53 @@ int64_t utc(std::string_view text) {
     return duration_cast<seconds>(sys_days(date).time_since_epoch()).count() + 3600 * h + 60 * min +
            sec;
 }
-void region(const cJSON* item, Snapshot& data) {
-    auto id = str(item, "id"), level = str(item, "level");
+int sourceArea(std::string_view key, bool oblast) {
+    if (key.empty())
+        return 0;
+    if (key == "київ" || key == "м. київ")
+        return AreaIndex("oblast:м. київ");
+    if (key == "севастополь")
+        return AreaIndex("oblast:севастополь");
+    const std::string_view prefix = oblast ? "oblast:" : "raion:";
     for (size_t i = 1; i < std::size(kIds); ++i) {
-        if (id != kIds[i])
-            continue;
-        data.levels[i] = level == "red"      ? Level::Red
-                         : level == "yellow" ? Level::Yellow
-                         : level == "none"   ? Level::Clear
-                                             : Level::Unknown;
-        if (data.district && (int(i) == data.district || int(i) == Parent(data.district))) {
-            auto current = data.levels[i];
-            if (current == Level::Red || current == Level::Yellow) {
-                const cJSON* alert;
-                cJSON_ArrayForEach (alert, field(item, "alerts")) {
-                    if (str(alert, "level") != level)
-                        continue;
-                    int64_t t = utc(str(alert, "since"));
-                    if (t && (!data.since || t < data.since))
-                        data.since = t;
-                }
-            }
-        }
-        break;
+        std::string_view id = kIds[i];
+        if (id.starts_with(prefix) && id.substr(prefix.size()) == key)
+            return int(i);
     }
+    return 0;
+}
+
+bool region(const cJSON* item, Snapshot& data, bool oblast) {
+    auto i = sourceArea(str(item, "key"), oblast);
+    auto level = str(item, "level");
+    // An unknown warning must not make a known district look clear.
+    if (!i || (level != "red" && level != "yellow"))
+        return false;
+    auto current = level == "red" ? Level::Red : Level::Yellow;
+    data.levels[i] = std::max(data.levels[i], current);
+    if (data.district && (i == data.district || i == Parent(data.district))) {
+        auto t = utc(str(item, "since"));
+        if (t && (!data.since || t < data.since))
+            data.since = t;
+    }
+    return true;
 }
 void target(const cJSON* item, Snapshot& data) {
-    auto kind = str(item, "kind");
+    auto state = str(item, "status");
+    if ((!state.empty() && state != "active") || cJSON_IsTrue(field(item, "advisory")))
+        return;
+    if (cJSON_IsTrue(field(item, "areaOnly"))) {
+        ++data.area;
+        return;
+    }
+    auto kind = str(item, "type");
+    if (kind == "uav")
+        kind = "drone";
+    if (kind == "kab")
+        kind = "airbomb";
     // Count explicit district assignments only. Never assign an oblast-wide
     // marker to every district, or use the limited drawing buffer for totals.
-    if (data.district && str(item, "districtId") == AreaKey(data.district)) {
+    if (data.district && sourceArea(str(item, "regionKey"), false) == data.district) {
         double count = number(item, "count");
         int n = (count >= 1 && count <= 9999 && trunc(count) == count) ? int(count) : 1;
         data.total += n;
@@ -111,10 +114,6 @@ void target(const cJSON* item, Snapshot& data) {
             data.bombs += n;
         else
             data.other += n;
-    }
-    if (cJSON_IsTrue(field(item, "areaOnly"))) {
-        ++data.area;
-        return;
     }
     double lon = number(item, "lon"), lat = number(item, "lat"), heading = number(item, "heading");
     if (!(lon >= 20 && lon <= 42 && lat >= 43 && lat <= 54)) {
@@ -187,8 +186,14 @@ bool IsDistrict(int i) {
     // Kyiv city and Sevastopol are reported as their own districts.
     return std::count(std::begin(kParents), std::end(kParents), i) == 1;
 }
-bool Parse(std::string_view body, Snapshot& out, double now, int district) {
-    out.district = IsDistrict(district) ? district : 0;
+bool Parse(Feed feed, std::string_view body, Snapshot& out, int64_t now) {
+    const bool alerts = feed == Feed::Alerts;
+    if (!IsDistrict(out.district))
+        out.district = 0;
+    if (alerts) {
+        out.levels.fill(Level::Clear);
+        out.levels[0] = Level::Unknown;
+    }
     if (body.empty() || !shallow(body))
         return false;
     const char* p = body.data();
@@ -206,17 +211,16 @@ bool Parse(std::string_view body, Snapshot& out, double now, int district) {
     auto read = [&]() { return CJsonUniquePtr(cJSON_ParseWithLengthOpts(p, end - p, &p, false)); };
     if (!take('{'))
         return false;
-    double stamp = 0;
-    CJsonUniquePtr sources;
+    int64_t stamp = 0;
     unsigned seen = 0;
     do {
         auto key = read();
         if (!cJSON_IsString(key.get()) || !take(':'))
             return false;
         std::string_view name = key->valuestring;
-        unsigned bit = name == "regions" ? 1 : name == "districts" ? 2 : name == "targets" ? 4 : 0;
+        unsigned bit = name == "oblasts" ? 1 : name == "raions" ? 2 : name == "threats" ? 4 : 0;
         if (bit) {
-            if ((seen & bit) || !take('['))
+            if ((seen & bit) || (alerts == (bit == 4)) || !take('['))
                 return false;
             seen |= bit;
             if (take(']'))
@@ -227,8 +231,8 @@ bool Parse(std::string_view body, Snapshot& out, double now, int district) {
                     return false;
                 if (bit == 4)
                     target(row.get(), out);
-                else
-                    region(row.get(), out);
+                else if (!region(row.get(), out, bit == 1))
+                    return false;
             } while (take(','));
             if (!take(']'))
                 return false;
@@ -236,31 +240,27 @@ bool Parse(std::string_view body, Snapshot& out, double now, int district) {
             auto v = read();
             if (!v)
                 return false;
-            if (name == "sources")
-                sources = std::move(v);
-            if (name == "generatedAt")
-                stamp = cJSON_GetNumberValue(v.get());
+            if (name == (alerts ? "updatedAt" : "serverTime") && cJSON_IsString(v.get()))
+                stamp = utc(v->valuestring);
         }
     } while (take(','));
-    if (!take('}') || !take(0) || seen != 7 || !sources || !(stamp > 0 && std::isfinite(stamp)))
+    if (!take('}') || !take(0) || seen != (alerts ? 3u : 4u) || !stamp ||
+        (now > 1700000000 && stamp > now + 30))
         return false;
-    if (stamp > 4102444800.)
-        return false;
-    out.generated = int64_t(stamp);
-    if (out.since > out.generated)
-        out.since = 0;
-    out.level = out.levels[out.district];
-    auto parent = out.levels[Parent(out.district)];
-    if (parent >= Level::Yellow)
-        out.level = std::max(out.level, parent);
-    double elapsed = now > 1700000000 ? std::max(0., now - stamp) : 0;
-    if (now > 1700000000 && stamp > now + 30)
-        return false;
-    out.alerts_ms = lifetime(field(sources.get(), "alerts"), elapsed, false);
-    out.targets_ms = lifetime(field(sources.get(), "targets"), elapsed, true);
-    if (std::all_of(out.levels.begin(), out.levels.end(),
-                    [](Level l) { return l == Level::Unknown; }))
-        out.alerts_ms = 0;
+    if (alerts) {
+        // updatedAt denotes the last alert change. A long unchanged alert is still active.
+        out.generated = now > 1700000000 ? now : stamp;
+        if (out.since > out.generated)
+            out.since = 0;
+        out.level = std::max(out.levels[out.district], out.levels[Parent(out.district)]);
+        out.alerts_ms = 30000;
+    } else {
+        int64_t age = std::max<int64_t>(0, now - stamp);
+        if (age >= 30)
+            return false;
+        out.targets_ms = int(30 - age) * 1000;
+        out.generated = std::max(out.generated, stamp);
+    }
     out.valid = true;
     return true;
 }
