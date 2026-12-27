@@ -138,7 +138,9 @@ int main() {
     ha::RefreshAsync("sensor.a");
     run(job);
     assert(paths.size()==count);
-    assert(!valid(R"([{"id":"sensor.a","name":"","icon":13}])"));
+    assert(valid(R"([{"id":"sensor.a","name":"","icon":13}])"));
+    assert(valid(R"([{"id":"sensor.a","name":"","icon":101}])"));
+    assert(!valid(R"([{"id":"sensor.a","name":"","icon":102}])"));
     assert(!valid(R"([{"id":"sensor.a","name":"","icon":1.2}])"));
     assert(!valid(R"([{"id":"sensor.a","name":"","icon":"2"}])"));
     assert(!valid(R"({"pages":[]})"));

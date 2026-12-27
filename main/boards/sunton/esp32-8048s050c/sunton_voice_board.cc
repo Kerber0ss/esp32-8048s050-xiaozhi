@@ -43,6 +43,8 @@
 #include <material_symbols.h>
 #include <wifi_manager.h>
 #include <wifi_picker.h>
+#include <array>
+#include "home_assistant/ha_icons.inc"
 
 // Extra font sizes from the xiaozhi-fonts component (compiled unconditionally).
 LV_FONT_DECLARE(sun_extra_16);
@@ -1823,24 +1825,35 @@ private:
                 MakeLabel(row, entity.button && entity.can_toggle ? "Нажать" : entity.state.c_str(),
                           box.h > 1 ? TitleFont() : BodyFont(),
                           on || (entity.button && entity.can_toggle) ? kAccentHex : kTextHex);
-            // Persistent icon IDs, in the same order as haIcons in panel_ui.cc.
-            static constexpr const char* icons[] = {nullptr,
-                                                    MATERIAL_SYMBOLS_DEVICE_THERMOSTAT,
-                                                    MATERIAL_SYMBOLS_BATTERY_ANDROID_FRAME_BOLT,
-                                                    MATERIAL_SYMBOLS_BRIGHTNESS_6,
-                                                    MATERIAL_SYMBOLS_POWER_SETTINGS_NEW,
-                                                    MATERIAL_SYMBOLS_HOME,
-                                                    MATERIAL_SYMBOLS_LOCK,
-                                                    MATERIAL_SYMBOLS_WIFI,
-                                                    MATERIAL_SYMBOLS_MUSIC_NOTE,
-                                                    MATERIAL_SYMBOLS_FAVORITE,
-                                                    MATERIAL_SYMBOLS_SCHEDULE,
-                                                    MATERIAL_SYMBOLS_NOTIFICATIONS,
-                                                    MATERIAL_SYMBOLS_STAR};
-            static_assert(sizeof(icons) / sizeof(icons[0]) == ha::kIconCount + 1);
+            static_assert(std::size(kHaGlyphs) - 1 + std::size(kHaMasks) == ha::kIconCount);
             int left = 12;
             if (entity.icon > 0 && entity.icon <= ha::kIconCount) {
-                if (auto* glyph = MakeLabel(row, icons[entity.icon], SmallIconFont(), kAccentHex)) {
+                lv_obj_t* glyph = nullptr;
+                if (size_t(entity.icon) < std::size(kHaGlyphs)) {
+                    glyph = MakeLabel(row, kHaGlyphs[entity.icon], SmallIconFont(), kAccentHex);
+                } else {
+                    static constexpr auto masks = [] {
+                        std::array<lv_image_dsc_t, std::size(kHaMasks)> out{};
+                        for (size_t i = 0; i < out.size(); ++i) {
+                            auto& image = out[i];
+                            image.header.magic = LV_IMAGE_HEADER_MAGIC;
+                            image.header.cf = LV_COLOR_FORMAT_A8;
+                            image.header.w = 20;
+                            image.header.h = 20;
+                            image.header.stride = 20;
+                            image.data_size = sizeof(kHaMasks[i]);
+                            image.data = kHaMasks[i];
+                        }
+                        return out;
+                    }();
+                    glyph = lv_image_create(row);
+                    if (glyph) {
+                        lv_image_set_src(glyph, &masks[entity.icon - std::size(kHaGlyphs)]);
+                        lv_obj_set_style_image_recolor(glyph, AccentColor(), 0);
+                        lv_obj_set_style_image_recolor_opa(glyph, LV_OPA_COVER, 0);
+                    }
+                }
+                if (glyph) {
                     lv_obj_align(glyph, LV_ALIGN_LEFT_MID, left, 0);
                     left += 28;
                 }

@@ -16,7 +16,7 @@ struct Panel {
     int index = 0, count = 1;
     std::string title = "Дом";
 };
-constexpr int kIconCount = 12;
+constexpr int kIconCount = 101;
 struct Entity {
     std::string entity_id;
     std::string name;

@@ -90,10 +90,24 @@ button.btn:disabled{opacity:.5;cursor:default}
 #ha-grid .cell{border:1px dashed #314556}
 .ha-tile{background:var(--ha-tile);padding:0 1.73cqw;cursor:grab;touch-action:none;display:flex;align-items:center;justify-content:space-between;font:400 2.3cqw/1.4 system-ui;color:inherit;border:none;text-align:left}
 .ha-tile.with-icon{padding-left:5.76cqw}
-.ha-tile svg{position:absolute;left:1.73cqw;top:50%;transform:translateY(-50%);width:2.88cqw;height:2.88cqw;color:var(--ha-ink);pointer-events:none}
-.ha-icons{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
-#ha-edit .ha-icons button.btn{padding:7px 0;display:grid;place-items:center}
-#ha-edit .ha-icons button[aria-pressed=true]{color:var(--accent);border-color:currentColor;background:var(--bg)}
+.ha-tile .ha-symbol{position:absolute;left:1.73cqw;top:50%;transform:translateY(-50%);width:2.88cqw;height:2.88cqw;color:var(--ha-ink);pointer-events:none}
+.ha-symbol{display:inline-block;width:20px;height:20px;background:currentColor;flex:none}
+.power-field{min-width:0;overflow-wrap:anywhere}
+.power-field summary{margin:5px 0}
+.power-field summary span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.power-field .ha-options button.btn{display:block;white-space:normal;text-align:left;width:100%;border:0}
+.power-field small{display:block;font-size:12px;font-weight:400;color:var(--muted);overflow-wrap:anywhere}
+.ha-picker{min-width:0;position:relative}
+.ha-picker summary,.ha-picker button{display:flex;align-items:center;gap:9px;cursor:pointer;font-size:14px;text-align:left;color:var(--text);padding:9px;border-radius:8px}
+.ha-picker summary{border:1px solid var(--border);background:var(--bg)}
+.ha-picker summary:after{content:"▾";margin-left:auto}
+.ha-picker summary::-webkit-details-marker{display:none}
+.ha-picker[open] summary{border-color:var(--accent)}
+.ha-menu{padding:6px;border:1px solid var(--border);border-radius:10px;background:var(--bg);margin-top:5px}
+.ha-menu input{width:100%;margin:0 0 4px}
+.ha-options{max-height:240px;overflow:auto;overscroll-behavior:contain}
+.ha-picker button{width:100%;border:none;background:transparent;min-height:40px}
+.ha-picker button:hover,.ha-picker button[aria-pressed=true]{color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
 .ha-tile span,.heading{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ha-tile span:first-child{width:64%}.ha-tile span:nth-child(2){width:33%;text-align:right}
 .ha-tile.stack{flex-direction:column;justify-content:center;align-items:start}
@@ -271,10 +285,11 @@ button.btn:disabled{opacity:.5;cursor:default}
       </div>
       <div id="ha-edit"></div>
     </div>
-    <details style="margin:16px 0">
+    <details id="ha-energy" style="margin:16px 0">
       <summary>Энергия и Світло · источники HA</summary>
-      <p class="hint">Загрузите каталог или введите entity_id. Для сети выберите binary_sensor, где on означает наличие питания. Пустые поля можно пропустить.</p>
-      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,365px),1fr))" id="ha-power"></div><datalist id="power-sources"></datalist>
+      <p class="hint">Ищите датчики по имени или ID. Для наличия сети выберите бинарный датчик, где on означает наличие питания.</p>
+      <div class="row"><button id="power-fetch" class="btn secondary">Обновить список</button><span class="hint" id="power-result" role="status"></span></div>
+      <div class="grid" style="margin-top:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,365px),1fr))" id="ha-power"></div>
       <label style="margin-top:14px">Світло · очередь почасовых отключений
         <select id="ha-queue" disabled><option value="">Не выбрана</option></select>
       </label>
@@ -854,32 +869,84 @@ queueSelect.onchange=()=>{
   else delete haPower.queue;
   haDirty();
 };
+function powerChoices(key,query) {
+  const words=query.trim().toLowerCase().split(/\s+/);
+  return [...haCatalog.values()].filter(([id,name])=>{
+    if(!id.startsWith('binary_sensor.') && !(key!=='grid' && id.startsWith('sensor.')))return false;
+    const label=(name+' '+id).toLowerCase();
+    return words.every(word=>label.includes(word));
+  });
+}
 function drawPower() {
   queueSelect.value=haPower.queue||'';
   queueSelect.disabled=haSaving || haSaved===null;
   const root=$('ha-power');
   root.replaceChildren();
-  for (const [key,label] of Object.entries(powerLabels)) {
-    const input=haNode(haNode(root,'label','',label),'input','');
-    input.setAttribute('list','power-sources');
-    input.placeholder=key==='grid'?'binary_sensor.…':'sensor.…';
-    input.value=haPower[key]||'';
-    input.disabled=haSaving || haSaved===null;
-    input.oninput=()=>{
-      const id=input.value.trim();
-      if(id) haPower[key]=id; else delete haPower[key];
-      haDirty();
+  for(const [key,label] of Object.entries(powerLabels)){
+    const field=haNode(root,'div','power-field');
+    haNode(field,'span','hint',label);
+    const picker=haNode(field,'details','ha-picker');
+    picker.id='power-'+key;
+    picker.setAttribute('name','power-picker');
+    const summary=haNode(picker,'summary','');
+    summary.setAttribute('aria-label',label);
+    const value=haNode(summary,'span','');
+    const note=haNode(field,'div','hint');
+    const update=()=>{
+      const id=haPower[key],row=haCatalog.get(id);
+      value.textContent=row ? row[1]+' · '+row[2] : id?'Сохранено':haLoading?'Загрузка…':'Выберите датчик';
+      note.textContent=id||'';
     };
+    update();
+    const menu=haNode(picker,'div','ha-menu');
+    const search=haNode(menu,'input','');
+    search.type='search';
+    search.placeholder='Поиск по имени или entity_id';
+    search.setAttribute('aria-label','Поиск · '+label);
+    const options=haNode(menu,'div','ha-options');
+    const choose=id=>{
+      if(id)haPower[key]=id;else delete haPower[key];
+      update();haDirty();picker.open=false;summary.focus({preventScroll:true});
+    };
+    const draw=()=>{
+      options.replaceChildren();
+      options.scrollTop=0;
+      const matches=powerChoices(key,search.value);
+      if(haPower[key] && !search.value)haButton(options,'Убрать привязку',false,()=>choose(''));
+      if(!matches.length)haNode(options,'p','hint',haLoading?'Загрузка…':'Датчики не найдены');
+      let index=0;
+      function more(){
+        const end=Math.min(index+50,matches.length);
+        for(;index<end;index++){
+          const [id,name,state]=matches[index];
+          const btn=haButton(options,'',false,()=>choose(id));
+          btn.dataset.id=id;
+          btn.setAttribute('aria-pressed',String(haPower[key]===id));
+          haNode(btn,'span','',name+' · '+state);
+          haNode(btn,'small','',id);
+        }
+        if(index<matches.length){
+          const next=haButton(options,'Показать ещё · '+(matches.length-index),false,()=>{next.remove();more();});
+        }
+      }
+      more();
+    };
+    summary.onclick=e=>{if(haLoading||haSaving||haSaved===null)e.preventDefault();};
+    picker.ontoggle=()=>{
+      if(!picker.open){options.replaceChildren();return;}
+      search.value='';draw();search.focus({preventScroll:true});
+    };
+    search.oninput=draw;
+    search.onkeydown=e=>{
+      if(e.key==='Enter'){e.preventDefault();options.querySelector('button[data-id]')?.click();}
+    };
+    picker.onkeydown=e=>{if(e.key==='Escape'){picker.open=false;summary.focus();}};
   }
 }
-function powerOptions(){
-  const list=$('power-sources');
-  list.replaceChildren();
-  for(const [id,row] of haCatalog) if(/^(sensor|binary_sensor)\./.test(id)){
-    const option=haNode(list,'option','');
-    option.value=id;option.label=row[1];
-  }
-}
+$('ha-energy').ontoggle=()=>{
+  if($('ha-energy').open && !haLoading && !haCatalog.size)$('ha-fetch').click();
+};
+$('power-fetch').onclick=()=>$('ha-fetch').click();
 const serializeHa = () => JSON.stringify({pages:haPages,...(Object.keys(haPower).length?{energy:haPower}:{})});
 function unpackHa(data) {
   if (!Array.isArray(data)) return data.pages;
@@ -953,33 +1020,51 @@ function dragHa(e,card,index,node) {
   node.onpointerup=()=>{selected=index;changeBox(card,next);};
   node.onpointercancel=drawHaCards;
 }
-// IDs are stored on the board. Keep aligned with Sunton's Material Symbols.
-const haIcons = [
-  ['Без значка','M5 5L19 19M5 19L19 5'],
-  ['Температура','M9 14V5a3 3 0 016 0v9a5 5 0 11-6 0M12 9v9M17 6h3M17 10h2'],
-  ['Батарея','M3 6h16v12H3zM22 10v4M12 8l-3 4h4l-3 4'],
-  ['Яркость','M12 7a5 5 0 100 10 5 5 0 000-10M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1'],
-  ['Питание','M12 2v10M6 6a9 9 0 1012 0'],
-  ['Дом','M2 11L12 2l10 9M5 9v12h5v-7h4v7h5V9'],
-  ['Замок','M5 10h14v11H5zM8 10V7a4 4 0 018 0v3M12 14v3'],
-  ['Wi-Fi','M2 8q10-9 20 0M5 12q7-7 14 0M8 16q4-4 8 0M12 20v-1'],
-  ['Музыка','M14 17V3h6v4h-6M14 17a4 4 0 11-8 0 4 4 0 018 0'],
-  ['Сердце','M12 21L4 13C-2 6 7 0 12 7C17 0 26 6 20 13Z'],
-  ['Часы','M12 2a10 10 0 100 20 10 10 0 000-20M12 6v6l4 3'],
-  ['Уведомления','M4 17h16l-2-4V9a6 6 0 00-12 0v4zM10 20q2 3 4 0'],
-  ['Звезда','M12 2l3 7 7 1-5 5 1 7-6-4-6 4 1-7-5-5 7-1z']
-];
+)PANELHTML"
+#include "ha_icons.inc"
+                          R"PANELHTML(
 function drawIcon(parent,id) {
-  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
-  const path=document.createElementNS(svg.namespaceURI,'path');
-  svg.setAttribute('viewBox','0 0 24 24');
-  svg.setAttribute('width','20');svg.setAttribute('height','20');
-  svg.setAttribute('aria-hidden','true');
-  path.setAttribute('d',haIcons[id][1]);
-  path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');
-  path.setAttribute('stroke-width','2');path.setAttribute('stroke-linejoin','round');
-  path.setAttribute('stroke-linecap','round');
-  svg.append(path);parent.append(svg);
+  if(!id)return;
+  const icon=haNode(parent,'b','ha-symbol');
+  icon.setAttribute('aria-hidden','true');
+  const mask=haAtlas+' '+(id-1)*100/(haIcons.length-2)+'% center / '+(haIcons.length-1)*100+'% 100% no-repeat';
+  icon.style.webkitMask=icon.style.mask=mask;
+}
+function iconPicker(edit,card){
+  haNode(edit,'span','hint','Значок');
+  const picker=haNode(edit,'details','ha-picker');
+  const current=haNode(picker,'summary','');
+  drawIcon(current,card.icon);
+  current.append(haIcons[card.icon||0]);
+  const menu=haNode(picker,'div','ha-menu');
+  const search=haNode(menu,'input','');
+  search.type='search';
+  search.placeholder='Поиск значка';
+  search.setAttribute('aria-label','Поиск значка');
+  const options=haNode(menu,'div','ha-options');
+  const render=()=>{
+    options.replaceChildren();
+    const q=search.value.toLowerCase().trim();
+    for(const [id,title] of haIcons.entries()){
+      if(!title.toLowerCase().includes(q))continue;
+      const pick=haNode(options,'button','');
+      pick.type='button';
+      pick.disabled=haSaving;
+      pick.setAttribute('aria-pressed',String(id===(card.icon||0)));
+      drawIcon(pick,id);
+      pick.append(title);
+      pick.onclick=()=>{
+        if(id)card.icon=id;else delete card.icon;
+        drawHaCards();
+        $('ha-edit').querySelector('summary')?.focus({preventScroll:true});
+      };
+    }
+    if(!options.childElementCount)haNode(options,'span','hint','Ничего не найдено');
+    options.scrollTop=0;
+  };
+  picker.ontoggle=()=>{if(picker.open){render();search.focus({preventScroll:true});}};
+  search.oninput=render;
+  picker.onkeydown=e=>{if(e.key==='Escape'){picker.open=false;current.focus();}};
 }
 function tileText(tile,card) {
   const data=haCatalog.get(card.id) || haSnapshot.get(card.id);
@@ -1062,17 +1147,7 @@ function drawHaCards() {
     input.placeholder=haCatalog.get(card.id)?.[1] || 'Имя из HA';
     const info=haNode(edit,'span','hint',card.id);
     info.style.overflowWrap='anywhere';
-    haNode(edit,'span','hint','Значок · '+haIcons[card.icon||0][0]);
-    const icons=haNode(edit,'div','ha-icons');
-    haIcons.forEach(([title],id)=>{
-      const pick=haButton(icons,'',false,()=>{
-        if(id) card.icon=id;else delete card.icon;
-        drawHaCards();
-      });
-      pick.title=title;pick.setAttribute('aria-label',title);
-      pick.setAttribute('aria-pressed',String(id===(card.icon||0)));
-      drawIcon(pick,id);
-    });
+    iconPicker(edit,card);
     const size=haNode(edit,'div','row');
     for(const [pos,label,max] of [[2,'Ширина',4],[3,'Высота',5]]) {
       const select=haNode(haNode(size,'label','',label),'select','');
@@ -1133,7 +1208,9 @@ function drawHaCatalog() {
 }
 function clearHaCatalog() {
   ++haGeneration;
-  haCatalog.clear(); powerOptions();
+  haCatalog.clear(); drawPower();
+  $('power-result').textContent='';
+  $('power-fetch').disabled=false;
   haLoading = $('ha-fetch').disabled = false;
   $('ha-found').textContent = 'Загрузите список с сохранёнными настройками.';
   drawHaCatalog();
@@ -1143,7 +1220,9 @@ $('ha-more').onclick = () => { haLimit += 25; drawHaCatalog(); };
 $('ha-fetch').onclick = async () => {
   clearHaCatalog();
   const version = haGeneration;
-  haLoading = $('ha-fetch').disabled = true;
+  haLoading = $('ha-fetch').disabled = $('power-fetch').disabled = true;
+  $('power-result').textContent='Загрузка датчиков…';
+  drawPower();
   drawHaCatalog();
   try {
     let offset = 0;
@@ -1156,13 +1235,14 @@ $('ha-fetch').onclick = async () => {
       drawHaCatalog();
       if (rows.length < 80) break;
     }
+    $('power-result').textContent=offset?'Каталог загружен':'В HA нет сущностей';
     if (!offset) $('ha-found').textContent = 'В HA нет сущностей.';
   } catch (e) {
-    if (version === haGeneration) { clearHaCatalog(); $('ha-found').textContent = e.message; }
+    if (version === haGeneration) { clearHaCatalog(); $('power-result').textContent = $('ha-found').textContent = e.message; }
   } finally {
     if (version === haGeneration) {
       haLoading = $('ha-fetch').disabled = false;
-      powerOptions(); drawHaCatalog();
+      $('power-fetch').disabled=false; drawPower(); drawHaCatalog();
     }
   }
 };
