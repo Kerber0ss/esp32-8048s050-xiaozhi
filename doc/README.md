@@ -1,20 +1,23 @@
-# Голосовой терминал на ESP32-8048S050
+# ESP32-8048S050C documentation
 
-Проект голосового терминала на базе XiaoZhi. Для первой сборки используем 5″ плату, INMP441 и имеющийся динамик. На плате видны штатный усилитель U4 и двухконтактное гнездо P6. Сначала проверяем их подключение и доступность GPIO18. Внешний MAX98357A остаётся запасным вариантом. Для сигналов и питания нужны кабели PicoBlade/MX 1,25 мм 4P. KY-040 и красный светодиод можно использовать в новой разводке. Первый голосовой тест проводим с официальным Xiaozhi.
+[Project overview and installation](../README.md) · [Firmware downloads](https://github.com/Kerber0ss/esp32-8048s050-xiaozhi/releases/latest) · [Board guide](../main/boards/sunton/esp32-8048s050c/README.md)
 
-| Документ | Что в нём |
+## Set up the terminal
+
+- [Hardware and connectors](hardware.md) covers board revisions, the RGB display, GT911 touch and audio connections.
+- [INMP441 wiring diagram](inmp441-wiring.png) shows the external microphone connections to P2 and P4. Keep the microSD slot empty while these pins are used for audio.
+- [XiaoZhi and server setup](xiaozhi.md) describes the upstream firmware, device binding, model selection and server options.
+- [Local web panel](panel.md) documents the HTTP API, saved settings, Home Assistant dashboard, radio, weather, display timers and the NEPTUN map.
+- [Web Serial installer](../installer/README.md) describes building a browser installer and the full-flash erase procedure.
+
+## Project references
+
+| Guide | Scope |
 | --- | --- |
-| [Плата и подключение](hardware.md) | RGB, тач, ревизии, разъёмы, два варианта аудио, энкодер и LED |
-| [Xiaozhi и серверы](xiaozhi.md) | Версия для форка, точки интеграции, официальный и локальный серверы, выбор модели |
-| [План разработки](plan.md) | Очерёдность этапов, критерии приёмки и комплект релиза |
-| [Веб-панель, экран и модули](design.md) | Интерфейсы, хранение настроек, радио, темы и аватары |
-| [Локальная веб-панель](panel.md) | Реализованный HTTP-панель и API, хранение, ограничения этапа 4 |
-| [Разбор ZerGint](zergint.md) | Сверка исходников и образа, радио и погода через MCP, аватар, браузерная установка |
-| [Git и GitHub](git-workflow.md) | Репозиторий, upstream, ветки, PR, CI и релизы |
-| [Источники](sources.md) | Происхождение схем, открытые репозитории, локальные даташиты, заводские примеры и образ восстановления |
+| [Development plan](plan.md) | Milestones, acceptance criteria and release packaging |
+| [Interface design](design.md) | Original design proposals for the touchscreen and local settings |
+| [Git workflow](git-workflow.md) | Remotes, branches, pull requests and release process |
+| [ZerGint notes](zergint.md) | Reference firmware, audio, weather and browser installation |
+| [Sources](sources.md) | Schematics, datasheets, vendor examples and recovery references |
 
-Локальные схемы, даташиты, фотографии и образ Field Terminal хранятся в рабочей копии. Ссылки на опубликованные материалы собраны в [источниках](sources.md).
-
-Для платы добавлен [диагностический профиль](../main/boards/sunton/esp32-8048s050c/README.md). Панель ST7262 уже обслуживается стандартным RGB-драйвером ESP-IDF. Работа на нашей стороне состоит в конфигурации выводов и таймингов, интеграции тача и LVGL, выборе аудиопрофиля и разработке интерфейсов.
-
-На плате установлен тач-контроллер GT911, рядом со слотом microSD нанесено `V1.3`. Для первого запуска берём профиль C из заводского примера. Выводы по схеме Guition V1.1 проверяем на экземпляре со сверкой заводских примеров и независимых реализаций. До включения I²S сверяем разводку по [аппаратному чек-листу](hardware.md#перед-подачей-питания-на-аудиотракт). Проверены [две контрольные сборки Xiaozhi](xiaozhi.md#контрольная-сборка-до-реализации). Профиль Sunton собирается отдельно. Проверки дисплея и тача описаны в инструкции к диагностической сборке.
+The development plan and design notes include proposed hardware. The [current firmware overview](../README.md#daily-use) describes what the release enables.
