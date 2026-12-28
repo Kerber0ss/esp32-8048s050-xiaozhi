@@ -5,6 +5,7 @@
 #include "board.h"
 #include "cjson_utils.h"
 #include "device_clock.h"
+#include "diagnostics.h"
 #include "display.h"
 #include "mcp_server.h"
 #include "mqtt_protocol.h"
@@ -110,6 +111,7 @@ void Application::Initialize() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_SEND_AUDIO);
     };
     callbacks.on_wake_word_detected = [this](const std::string& wake_word) {
+        diagnostics::Record(diagnostics::Wake);
         xEventGroupSetBits(event_group_, MAIN_EVENT_WAKE_WORD_DETECTED);
     };
     callbacks.on_vad_change = [this](bool speaking) {
@@ -134,6 +136,10 @@ void Application::Initialize() {
 
     // Add state change listeners
     state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
+        if (new_state == kDeviceStateListening)
+            diagnostics::Record(diagnostics::Listen);
+        if (new_state == kDeviceStateIdle)
+            diagnostics::Record(diagnostics::Idle);
         xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
     });
     // The speaker belongs to the conversation: a wake word, a tap or a network
@@ -235,6 +241,7 @@ void Application::Initialize() {
                 break;
             }
             case NetworkEvent::Connected: {
+                diagnostics::Record(diagnostics::WifiUp);
                 std::string msg = Lang::Strings::CONNECTED_TO;
                 msg += data;
                 display->ShowNotification(msg.c_str(), 30000);
@@ -242,6 +249,7 @@ void Application::Initialize() {
                 break;
             }
             case NetworkEvent::Disconnected:
+                diagnostics::Record(diagnostics::WifiDown);
                 // Stop synchronously so the WiFi configuration AP can bind port 80
                 // before its own web server starts.
                 panel::PanelServer::GetInstance().Stop();
@@ -758,10 +766,14 @@ void Application::InitializeProtocol() {
     }
 
     protocol_->OnConnected([this]() { QueueProtocolStatus({}); });
-    protocol_->OnNetworkError([this](const std::string& message) { QueueProtocolStatus(message); });
+    protocol_->OnNetworkError([this](const std::string& message) {
+        diagnostics::Record(diagnostics::VoiceError);
+        QueueProtocolStatus(message);
+    });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
         if (GetDeviceState() == kDeviceStateSpeaking) {
+            diagnostics::Record(diagnostics::FirstAudio);
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });
@@ -874,6 +886,7 @@ void Application::InitializeProtocol() {
                 if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
                     glyphs.clear();
                 }
+                diagnostics::Record(diagnostics::Recognized);
                 ESP_LOGI(TAG, ">> %s", text->valuestring);
                 Schedule([this, display, message = std::string(text->valuestring),
                           glyphs = std::move(glyphs), bpp]() {

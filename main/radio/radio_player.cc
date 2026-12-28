@@ -1,4 +1,5 @@
 #include "radio/radio_player.h"
+#include "diagnostics.h"
 #include "radio/mp3_library.h"
 
 #include <algorithm>
@@ -315,6 +316,8 @@ void RadioPlayer::StopFile() {
 }
 
 void RadioPlayer::SetState(State state, const std::string& error) {
+    if (state == State::kError)
+        diagnostics::Record(diagnostics::PlayerError);
     std::lock_guard<std::mutex> lock(mutex_);
     status_.state = state;
     status_.error = error;
@@ -650,6 +653,7 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
                         started = true;
                         {
                             std::lock_guard<std::mutex> lock(mutex_);
+                            diagnostics::Record(diagnostics::PlayerStart);
                             status_.state = State::kPlaying;
                             status_.started_at_ms = esp_timer_get_time() / 1000;
                         }
@@ -684,6 +688,7 @@ void RadioPlayer::Run(const panel::RadioStation& station) {
         status_.state = error.empty() ? State::kStopped : State::kError;
         status_.error = error;
     }
+    diagnostics::Record(error.empty() ? diagnostics::PlayerStop : diagnostics::PlayerError);
     if (!error.empty()) {
         ESP_LOGW(kTag, "Stopped with error: %s", error.c_str());
     } else {

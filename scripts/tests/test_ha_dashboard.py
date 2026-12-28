@@ -93,6 +93,8 @@ inline void vTaskDelete(void*) {}
 MAIN = r'''
 #include "board.h"
 #include "home_assistant/ha_client.h"
+#include "diagnostics.h"
+void diagnostics::Record(Event event) { assert(event == HaError); }
 #include "home_assistant/energy_values.h"
 #include "home_assistant/light_refresh.h"
 #include "home_assistant/sumy_schedule.h"

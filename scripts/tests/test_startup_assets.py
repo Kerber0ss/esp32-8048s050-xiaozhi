@@ -30,6 +30,8 @@ class StartupAssetsTests(unittest.TestCase):
             "void Application::CheckAssetsVersion()",
         ))
         platform = r'''
+            #include "diagnostics.h"
+            void diagnostics::Record(Event) {}
             #include <algorithm>
             #include <cassert>
             #include <cstdint>
@@ -52,7 +54,7 @@ class StartupAssetsTests(unittest.TestCase):
                 MAIN_EVENT_NETWORK_CONNECTED,
             };
             enum DeviceState { kDeviceStateStarting, kDeviceStateUpgrading,
-                               kDeviceStateActivating, kDeviceStateIdle };
+                               kDeviceStateActivating, kDeviceStateIdle, kDeviceStateListening };
             namespace panel {
             struct RadioStation {
                 std::string id, name, url;
@@ -262,7 +264,7 @@ class StartupAssetsTests(unittest.TestCase):
         source.write_text(textwrap.dedent(platform) + methods + textwrap.dedent(checks))
         cls.executable = path / "startup_assets"
         compiled = subprocess.run(
-            compiler + ["-std=c++17", str(source), "-o", str(cls.executable)],
+            compiler + ["-std=c++17", "-I", str(ROOT / "main"), str(source), "-o", str(cls.executable)],
             capture_output=True, text=True,
         )
         if compiled.returncode:

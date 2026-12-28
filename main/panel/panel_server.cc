@@ -1,4 +1,5 @@
 #include "panel_server.h"
+#include "diagnostics.h"
 
 #include "panel_storage.h"
 #include "panel_ui.h"
@@ -542,6 +543,53 @@ esp_err_t HandleReboot(httpd_req_t* req) {
         esp_timer_start_once(timer, 1500 * 1000);
     }
     return result;
+}
+
+// Keep the export independent of /status, which includes device and network identifiers.
+esp_err_t HandleDiagnostics(httpd_req_t* req) {
+    constexpr const char* names[] = {"wifi_up",      "wifi_down",   "wake",         "listen",
+                                     "recognized",   "first_audio", "idle",         "voice_error",
+                                     "player_start", "player_stop", "player_error", "ha_error"};
+    static_assert(std::size(names) == diagnostics::Count);
+    const auto log = diagnostics::Snapshot();
+    CJsonUniquePtr root(cJSON_CreateObject());
+    auto* counts = root ? cJSON_AddObjectToObject(root.get(), "counts") : nullptr;
+    auto* events = root ? cJSON_AddArrayToObject(root.get(), "events") : nullptr;
+    if (!counts || !events)
+        return SendError(req, "500 Internal Server Error", "Недостаточно памяти");
+    auto& wifi = WifiManager::GetInstance();
+    cJSON_AddNumberToObject(root.get(), "uptime_ms", esp_timer_get_time() / 1000);
+    cJSON_AddStringToObject(root.get(), "reset", Board::ResetReasonName(esp_reset_reason()));
+    cJSON_AddStringToObject(root.get(), "state",
+                            DeviceStateName(Application::GetInstance().GetDeviceState()));
+    if (wifi.IsConnected())
+        cJSON_AddNumberToObject(root.get(), "rssi", wifi.GetRssi());
+    cJSON_AddNumberToObject(root.get(), "wake_to_listen_ms", log.wake_to_listen);
+    cJSON_AddNumberToObject(root.get(), "recognition_to_audio_ms", log.recognition_to_audio);
+    auto memory = [&](const char* key, uint32_t caps) {
+        multi_heap_info_t info{};
+        heap_caps_get_info(&info, caps);
+        auto* obj = cJSON_AddObjectToObject(root.get(), key);
+        if (!obj)
+            return;
+        cJSON_AddNumberToObject(obj, "free", info.total_free_bytes);
+        cJSON_AddNumberToObject(obj, "minimum", info.minimum_free_bytes);
+        cJSON_AddNumberToObject(obj, "largest", info.largest_free_block);
+    };
+    memory("ram", MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    memory("psram", MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    for (size_t i = 0; i < std::size(names); ++i)
+        cJSON_AddNumberToObject(counts, names[i], log.counts[i]);
+    for (size_t i = 0; i < std::min<size_t>(log.written, log.entries.size()); ++i) {
+        const auto& entry = log.entries[(log.written - 1 - i) % log.entries.size()];
+        // One string per event to bound JSON allocations on the panel task.
+        char line[64];
+        snprintf(line, sizeof(line), "%llu %s", static_cast<unsigned long long>(entry.ms),
+                 names[entry.event]);
+        if (!cJSON_AddItemToArray(events, cJSON_CreateString(line)))
+            return SendError(req, "500 Internal Server Error", "Недостаточно памяти");
+    }
+    return SendJson(req, root.get());
 }
 
 esp_err_t HandleStatus(httpd_req_t* req) {
@@ -1597,6 +1645,7 @@ struct HandlerEntry {
 
 const HandlerEntry kHandlers[] = {
     {"/", HTTP_GET, HandleIndex},
+    {"/api/v1/diagnostics", HTTP_GET, HandleDiagnostics},
     {"/api/v1/status", HTTP_GET, HandleStatus},
     {"/api/v1/settings", HTTP_GET, HandleGetSettings},
     {"/api/v1/settings", HTTP_PUT, Guarded<HandlePutSettings>},

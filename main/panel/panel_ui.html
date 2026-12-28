@@ -134,6 +134,7 @@ button.btn:disabled{opacity:.5;cursor:default}
   <button data-tab="radio">Радио</button>
   <button data-tab="radar">Радар</button>
   <button data-tab="weather">Погода</button>
+  <button data-tab="diagnostics">Диагностика</button>
 </nav>
 <main>
 <section id="tab-device" class="tab active">
@@ -402,6 +403,19 @@ button.btn:disabled{opacity:.5;cursor:default}
     <p class="hint">Ключ не возвращается в API и не попадает в логи. Open-Meteo работает без ключа; MET Norway и Яндекс пока не поддерживаются. Выбор города сохраняется в NVS; разовый голосовой запрос о другом городе не меняет город по умолчанию.</p>
   </div>
 </section>
+<section id="tab-diagnostics" class="tab">
+  <div class="card">
+    <h2>Диагностика</h2>
+    <p>Показатели с момента запуска. Обновление каждые 5 секунд.</p>
+    <div id="diag-stats"></div>
+  </div>
+  <div class="card">
+    <h2>Журнал событий</h2>
+    <p>Последние 64 события с отметками времени от запуска. При перезагрузке журнал очищается.</p>
+    <button id="diag-save" disabled>Скачать обезличенный JSON</button>
+    <div id="diag-events"></div>
+  </div>
+</section>
 </main>
 <div id="toast"></div>
 <script>
@@ -512,7 +526,7 @@ async function loadStatus() {
     const s = await api('GET', '/api/v1/status');
     setConn(true, 'на связи');
     $('device-title').textContent = 'ESP32-8048S050C — ' + (s.network && s.network.ip ? s.network.ip : 'панель');
-    $('st-state').textContent = stateNames[s.state] || s.state || '–';
+    $('st-state').textContent = stateNames[s.device.state] || s.device.state || '–';
     $('st-version').textContent = (s.device.version || '–') + (s.device.idf ? ' / IDF ' + s.device.idf : '');
     $('st-board').textContent = s.device.board_name || s.device.board || '–';
     $('st-idf').textContent = s.device.idf || '–';
@@ -1774,6 +1788,7 @@ document.querySelectorAll('nav button').forEach((button) => {
     activeTab = button.dataset.tab;
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b === button));
     document.querySelectorAll('.tab').forEach(tab => tab.classList.toggle('active', tab.id === 'tab-' + activeTab));
+    if (activeTab === 'diagnostics') loadDiagnostics();
     if (activeTab === 'device') { loadStatus(); loadWakeWord(); }
     if (activeTab === 'ha') { loadHa(); if (haSaved && haCards.length) previewHa(true); }
     if (activeTab === 'radio') { loadStations(); loadPlayback(); }
@@ -1790,6 +1805,70 @@ loadStations();
 loadWeather();
 setInterval(() => { if (activeTab === 'device' && !document.hidden) loadStatus(); }, 5000);
 setInterval(() => { if (activeTab === 'radio' && !document.hidden) loadPlayback(); }, 3000);
+const eventLabels = {
+  wifi_up:'Wi-Fi подключён', wifi_down:'Разрыв Wi-Fi', wake:'Слово активации',
+  listen:'Начало прослушивания', recognized:'Речь распознана', first_audio:'Первый пакет ответа',
+  idle:'Ожидание', voice_error:'Ошибка голосового сервера', player_start:'Воспроизведение',
+  player_stop:'Остановка плеера', player_error:'Ошибка плеера', ha_error:'Ошибка запроса HA'
+};
+let diagnosticBusy = false;
+function elapsed(ms) {
+  const s = Math.floor(ms/1000);
+  return [Math.floor(s/3600), Math.floor(s/60)%60, s%60].map(n=>String(n).padStart(2,'0')).join(':');
+}
+function diagnosticRow(parent, name, value) {
+  const row = document.createElement('div');
+  row.className = 'kv';
+  for (const text of [name, value]) {
+    const cell = document.createElement('span');
+    cell.textContent = text;
+    row.append(cell);
+  }
+  parent.append(row);
+}
+async function loadDiagnostics() {
+  if (diagnosticBusy) return;
+  diagnosticBusy = true;
+  try {
+    const d = await api('GET','/api/v1/diagnostics');
+    const stats = $('diag-stats'), events = $('diag-events');
+    stats.replaceChildren();
+    events.replaceChildren();
+    const add = (name,value)=>diagnosticRow(stats,name,value);
+    add('Время работы',elapsed(d.uptime_ms));
+    add('Причина запуска',d.reset);
+    add('Состояние',stateNames[d.state] || d.state);
+    add('Wi-Fi',Number.isFinite(d.rssi) ? d.rssi+' дБм' : 'Нет связи');
+    for (const [label,m] of [['RAM',d.ram],['PSRAM',d.psram]]) {
+      add(label+' свободно',fmtBytes(m.free));
+      add('Минимум с запуска',fmtBytes(m.minimum));
+      add('Крупнейший блок',fmtBytes(m.largest));
+      add('Оценка фрагментации',m.free ? Math.round(100*(1-m.largest/m.free))+'%' : '–');
+    }
+    const delay = n=>n>=0 ? n+' мс' : '–';
+    add('Активация → прослушивание',delay(d.wake_to_listen_ms));
+    add('Распознавание → первый аудиопакет',delay(d.recognition_to_audio_ms));
+    for (const key of ['wifi_down','voice_error','player_error','ha_error'])
+      add(eventLabels[key],d.counts[key]);
+    for (const line of d.events) {
+      const [ms,key] = line.split(' ');
+      diagnosticRow(events,elapsed(Number(ms)),eventLabels[key] || key);
+    }
+    $('diag-save').disabled = false;
+    $('diag-save').onclick = () => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));
+      a.download = 'diagnostics.json';
+      a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    };
+    setConn(true,'на связи');
+  } catch (e) {
+    $('diag-save').disabled = true;
+    setConn(false,'нет данных');
+  } finally { diagnosticBusy = false; }
+}
+setInterval(()=>{ if (activeTab === 'diagnostics' && !document.hidden) loadDiagnostics(); },5000);
 </script>
 </body>
 </html>
