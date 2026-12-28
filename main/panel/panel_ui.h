@@ -2,7 +2,8 @@
 #define PANEL_UI_H
 
 namespace panel {
-extern const char kPanelHtml[];
+extern const char kPanelHtml[] asm("_binary_panel_ui_html_gz_start");
+extern const char kPanelHtmlEnd[] asm("_binary_panel_ui_html_gz_end");
 }  // namespace panel
 
 #endif  // PANEL_UI_H

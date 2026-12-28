@@ -1,8 +1,4 @@
-#include "panel_ui.h"
-
-namespace panel {
-
-const char kPanelHtml[] = R"PANELHTML(<!doctype html>
+<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -1025,9 +1021,7 @@ function dragHa(e,card,index,node) {
   node.onpointerup=()=>{selected=index;changeBox(card,next);};
   node.onpointercancel=drawHaCards;
 }
-)PANELHTML"
-#include "ha_icons.inc"
-                          R"PANELHTML(
+/* HA_ICONS */
 function drawIcon(parent,id) {
   if(!id)return;
   const icon=haNode(parent,'b','ha-symbol');
@@ -1799,6 +1793,3 @@ setInterval(() => { if (activeTab === 'radio' && !document.hidden) loadPlayback(
 </script>
 </body>
 </html>
-)PANELHTML";
-
-}  // namespace panel
