@@ -1,6 +1,7 @@
 #include "panel_server.h"
 #include "diagnostics.h"
 
+#include "panel_auth.h"
 #include "panel_storage.h"
 #include "panel_ui.h"
 #include "panel_validation.h"
@@ -1650,6 +1651,94 @@ esp_err_t HandleResetWifi(httpd_req_t* req) {
     return sent;
 }
 
+std::string SessionCookie(httpd_req_t* req) {
+    char value[27]{};
+    size_t size = sizeof(value);
+    if (httpd_req_get_cookie_val(req, "sunton_session", value, &size) != ESP_OK)
+        return {};
+    return value;
+}
+
+esp_err_t AuthStatus(httpd_req_t* req) {
+    switch (auth::GetMode()) {
+        case auth::Mode::Open:
+            return SendJsonString(req, R"({"enabled":false,"allowed":true})");
+        case auth::Mode::Protected:
+            return SendJsonString(req, auth::Allow(SessionCookie(req))
+                                           ? R"({"enabled":true,"allowed":true})"
+                                           : R"({"enabled":true,"allowed":false})");
+        default:
+            return SendError(req, "503 Service Unavailable", "Ошибка чтения настроек доступа");
+    }
+}
+
+esp_err_t AuthAction(httpd_req_t* req) {
+    if (req->content_len > 1024)
+        return SendError(req, "400 Bad Request", "Слишком большой запрос");
+    std::string error, raw;
+    if (!ReadBody(req, raw, &error) || raw.find("\\u0000") != std::string::npos)
+        return SendError(req, "400 Bad Request", "Проверьте данные");
+    CJsonUniquePtr body(cJSON_ParseWithOpts(raw.c_str(), nullptr, true));
+    std::string action;
+    if (!cJSON_IsObject(body.get()) || !ParseRequiredString(body.get(), "action", action, error))
+        return SendError(req, "400 Bad Request", "Нет действия");
+    auto cookie = SessionCookie(req);
+    auth::Reply reply;
+    auth::Result result;
+    if (action == "logout") {
+        auth::Logout(cookie);
+        result = auth::Result::Success;
+    } else if (action == "finish") {
+        std::string ticket;
+        if (!ParseRequiredString(body.get(), "ticket", ticket, error))
+            return SendError(req, "400 Bad Request", "Нет номера запроса");
+        result = auth::Finish(ticket, reply);
+    } else {
+        auth::Action operation;
+        if (action == "login")
+            operation = auth::Action::Login;
+        else if (action == "recover")
+            operation = auth::Action::Recover;
+        else {
+            if (!auth::Allow(cookie))
+                return SendError(req, "401 Unauthorized", "Войдите в панель");
+            if (action == "enable")
+                operation = auth::Action::Enable;
+            else if (action == "change")
+                operation = auth::Action::Change;
+            else if (action == "disable")
+                operation = auth::Action::Disable;
+            else
+                return SendError(req, "400 Bad Request", "Неизвестное действие");
+        }
+        std::string current, password;
+        if (!ParseRequiredString(body.get(), "current", current, error) ||
+            !ParseRequiredString(body.get(), "password", password, error))
+            return SendError(req, "400 Bad Request", "Проверьте поля пароля");
+        result = auth::Begin(operation, current, password, reply);
+    }
+    switch (result) {
+        case auth::Result::Pending:
+            return SendJsonString(req, "{\"pending\":true,\"ticket\":\"" + reply.ticket + "\"}");
+        case auth::Result::Invalid:
+            return SendError(req, "401 Unauthorized", "Проверьте пароль или код восстановления");
+        case auth::Result::Limited:
+            return SendError(req, "429 Too Many Requests", "Повторите через минуту");
+        case auth::Result::Busy:
+            return SendError(req, "409 Conflict", "Уже идёт проверка. Повторите позже");
+        case auth::Result::Unavailable:
+            return SendError(req, "503 Service Unavailable",
+                             "Не удалось завершить операцию. Обновите страницу");
+        case auth::Result::Success:
+            break;
+    }
+    std::string header =
+        "sunton_session=" + reply.cookie +
+        "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + (reply.cookie.empty() ? "0" : "28800");
+    httpd_resp_set_hdr(req, "Set-Cookie", header.c_str());
+    return SendJsonString(req, "{\"ok\":true,\"recovery\":\"" + reply.recovery + "\"}");
+}
+
 template <esp_err_t (*Handler)(httpd_req_t*)>
 esp_err_t Guarded(httpd_req_t* req) {
     if (!RequireWriteGuard(req)) {
@@ -1664,7 +1753,19 @@ struct HandlerEntry {
     esp_err_t (*handler)(httpd_req_t*);
 };
 
+// Everything except the static shell and the authentication exchange is private
+// when protection is enabled, including future GET routes and backup sources.
+esp_err_t Dispatch(httpd_req_t* req) {
+    const auto* entry = static_cast<const HandlerEntry*>(req->user_ctx);
+    if (entry->handler != HandleIndex && entry->handler != AuthStatus &&
+        entry->handler != Guarded<AuthAction> && !auth::Allow(SessionCookie(req)))
+        return SendError(req, "401 Unauthorized", "Войдите в панель");
+    return entry->handler(req);
+}
+
 const HandlerEntry kHandlers[] = {
+    {"/api/v1/auth", HTTP_GET, AuthStatus},
+    {"/api/v1/auth", HTTP_POST, Guarded<AuthAction>},
     {"/", HTTP_GET, HandleIndex},
     {"/api/v1/diagnostics", HTTP_GET, HandleDiagnostics},
     {"/api/v1/status", HTTP_GET, HandleStatus},
@@ -1740,8 +1841,8 @@ void PanelServer::Start() {
         httpd_uri_t uri = {};
         uri.uri = entry.uri;
         uri.method = entry.method;
-        uri.handler = entry.handler;
-        uri.user_ctx = nullptr;
+        uri.handler = Dispatch;
+        uri.user_ctx = const_cast<HandlerEntry*>(&entry);
         err = httpd_register_uri_handler(server_, &uri);
         if (err != ESP_OK) {
             ESP_LOGE(kTag, "Failed to register %s: %s", entry.uri, esp_err_to_name(err));
@@ -1759,6 +1860,7 @@ void PanelServer::Stop() {
         return;
     }
     httpd_stop(server_);
+    auth::ClearSessions();
     server_ = nullptr;
     ESP_LOGI(kTag, "Local panel stopped");
 }
