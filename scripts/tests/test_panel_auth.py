@@ -1,0 +1,131 @@
+"""Exercise the panel's real password and session code with a host PSA build."""
+
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class PanelAuthTest(unittest.TestCase):
+    def test_gate_and_browser_only_configuration(self):
+        server = (ROOT / 'main/panel/panel_server.cc').read_text()
+        self.assertIn('uri.handler = Dispatch;', server)
+        self.assertIn('!auth::Allow(SessionCookie(req))', server)
+        self.assertIn('HTTP_POST, Guarded<AuthAction>', server)
+        self.assertIn('HttpOnly; SameSite=Strict', server)
+        html = (ROOT / 'main/panel/panel_ui.html').read_text()
+        device = html.split('id="tab-device"')[1].split('</section>')[0]
+        self.assertIn('id="access-enabled" type="checkbox" role="switch">', device)
+        self.assertIn('id="backup-save"', device)
+        self.assertNotIn('data-tab="backup"', html)
+        self.assertNotIn('data-tab="access"', html)
+
+    @unittest.skipUnless(os.environ.get('PANEL_PSA_LIBS'), 'requires host TF-PSA-Crypto')
+    def test_sessions_and_recovery(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            (folder/'freertos').mkdir()
+            for header in ['esp_random.h','esp_timer.h','freertos/FreeRTOS.h','freertos/task.h','nvs.h']:
+                (folder/header).touch()
+            test = folder/'panel_auth_test.cc'
+            test.write_text(r'''
+#include <cassert>
+#include <cstring>
+#include <vector>
+#include <cstdint>
+#include <string>
+#include <cstdlib>
+
+int64_t now = 111;
+int64_t esp_timer_get_time() { return now; }
+void esp_fill_random(void* out, size_t size) {
+    auto* bytes=static_cast<uint8_t*>(out);
+    while(size--) *bytes++=std::rand();
+}
+constexpr int ESP_OK=0,ESP_ERR_NVS_NOT_FOUND=1,NVS_READONLY=0,NVS_READWRITE=1;
+using nvs_handle_t=int;
+static std::vector<uint8_t> blob;
+bool broken=false;
+int nvs_open(const char*,int,nvs_handle_t* h){ *h=1;return broken?2:ESP_OK; }
+int nvs_get_blob(int,const char*,void* ptr,size_t* n){
+    if(blob.empty())return ESP_ERR_NVS_NOT_FOUND;
+    assert(*n>=blob.size());
+    *n=blob.size(); memcpy(ptr,blob.data(),*n);return ESP_OK;
+}
+int nvs_set_blob(int,const char*,const void* ptr,size_t n){
+    auto* p=static_cast<const uint8_t*>(ptr); blob.assign(p,p+n);return ESP_OK;
+}
+int nvs_erase_key(int,const char*){blob.clear();return ESP_OK;}
+int nvs_commit(int){return ESP_OK;}
+void nvs_close(int){}
+constexpr int tskIDLE_PRIORITY=0,pdPASS=1;
+void vTaskDelete(void*){}
+void (*worker)(void*);
+void* args;
+int xTaskCreate(void (*f)(void*),const char*,int,void* arg,int,void*){
+    worker=f;args=arg;return pdPASS;
+}
+#include "panel_auth.cc"
+using namespace panel::auth;
+Reply run(Action action,std::string current,std::string pass,Result want=Result::Success){
+    Reply start,r;
+    assert(Begin(action,current,pass,start)==Result::Pending);
+    assert(Finish(start.ticket,r)==Result::Pending);
+    assert(Begin(action,current,pass,r)==Result::Busy);
+    worker(args);
+    assert(Finish("wrong",r)==Result::Invalid);
+    assert(Finish(start.ticket,r)==want);
+    Reply second;
+    assert(Finish(start.ticket,second)==Result::Invalid);
+    return r;
+}
+int main(){
+    broken=true;
+    assert(!Allow(""));
+    broken=false;
+    assert(Allow(""));
+    Reply r;
+    assert(Begin(Action::Enable,"","short",r)==Result::Invalid);
+    auto a=run(Action::Enable,"","test password");
+    assert(!Allow("") && Allow(a.cookie) && !Allow(a.cookie+"x"));
+    assert(!a.recovery.empty() && !Allow(a.recovery));
+    assert(Begin(Action::Enable,"","new password",r)==Result::Unavailable);
+    ClearSessions();
+    mode=Mode::StorageError;
+    assert(!Allow(a.cookie));
+    run(Action::Login,"wrong password","",Result::Invalid);
+    auto b=run(Action::Login,"test password","");
+    assert(Allow(b.cookie));
+    Logout(b.cookie);
+    assert(!Allow(b.cookie));
+    auto c=run(Action::Change,"test password","new password");
+    assert(Allow(c.cookie) && c.recovery!=a.recovery);
+    run(Action::Recover,a.recovery,"invalidated",Result::Invalid);
+    auto d=run(Action::Recover,c.recovery,"после сброса");
+    assert(Allow(d.cookie) && !Allow(c.cookie));
+    now+=8LL*3600*1000000;
+    assert(!Allow(d.cookie));
+    for(int i=1;i<=5;i++)
+        run(Action::Recover,"invalid code","password",i==5?Result::Limited:Result::Invalid);
+    assert(Begin(Action::Login,"после сброса","",r)==Result::Limited);
+    now+=60000000;
+    run(Action::Disable,"после сброса","");
+    assert(Allow("") && blob.empty());
+    assert(Begin(Action::Enable,"","abandoned",r)==Result::Pending);
+    ClearSessions(); worker(args);
+    Reply gone;
+    assert(Finish(r.ticket,gone)==Result::Invalid && Allow(""));
+}
+''')
+            binary=folder/'test'
+            subprocess.run(shlex.split(os.environ.get('CXX','c++')) + [
+                '-std=c++23', '-I',folder,'-I',ROOT/'main/panel',
+                *shlex.split(os.environ.get('PANEL_PSA_CFLAGS','')),test,
+                *shlex.split(os.environ['PANEL_PSA_LIBS']),'-o',binary
+            ],check=True)
+            subprocess.run([binary],check=True)

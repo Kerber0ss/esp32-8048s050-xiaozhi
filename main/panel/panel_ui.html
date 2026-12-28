@@ -118,9 +118,51 @@ button.btn:disabled{opacity:.5;cursor:default}
 #ha-tabs{display:flex;gap:6px;flex-wrap:wrap}
 #ha-tabs button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #ha-bytes.over{color:var(--danger)}
+[hidden]{display:none!important}
+.panel-extra summary{cursor:pointer;font-weight:600;display:list-item}
+.panel-extra[open]>summary{padding-bottom:14px;border-bottom:1px solid var(--border);margin-bottom:14px}
+.panel-extra[open] .hint{margin:10px 0}
+#backup-controls h2{margin-top:22px;border-top:1px solid var(--border);padding-top:18px}
+#backup-preview>div{padding:10px 0;border-top:1px solid var(--border)}
+#backup-preview summary{font-size:13px;font-weight:400;color:var(--accent);margin-top:6px}
+#login-shell,#access-code{width:min(420px,92vw);margin:12vh auto;padding:24px}
+#access-code{background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:14px}
+#access-code::backdrop{background:#0008}
+#recovery-value{display:block;user-select:all;overflow-wrap:anywhere;font-size:17px;margin:18px 0}
+#access-form fieldset,#login-form fieldset{margin:0;padding:0;min-width:0;border:0;display:grid;gap:12px}
+#access-form .access-switch{display:flex;flex-direction:row;align-items:center;font-size:15px;color:var(--text);cursor:pointer}
+#access-enabled{appearance:none;display:inline-block;width:42px;height:24px;border:0;padding:3px;background:var(--muted);border-radius:20px;cursor:pointer}
+#access-enabled:checked{background:var(--accent)}
+#access-enabled:before{display:block;content:"";width:18px;height:18px;background:white;border-radius:50%}
+#access-enabled:checked:before{transform:translateX(18px)}
+#access-mode{font-weight:400;float:right}
+#access-form label:not(.access-switch){max-width:420px}
 </style>
 </head>
 <body>
+<div id="login-shell" class="card">
+  <h1>Панель устройства</h1>
+  <p id="login-message" role="status">Подключение…</p>
+  <form id="login-form" method="post" hidden>
+    <fieldset>
+      <label id="login-password-row">Пароль<input id="login-password" type="password" autocomplete="current-password"></label>
+      <label id="login-code-row" hidden>Код восстановления<input id="login-code" type="password" autocomplete="off"></label>
+      <label id="login-new-row" hidden>Новый пароль<input id="login-new" type="password" minlength="8" maxlength="128" autocomplete="new-password"></label>
+      <div class="row">
+        <button class="btn" id="login-submit">Войти</button>
+        <button type="button" class="btn secondary" id="login-reset">Забыли пароль?</button>
+      </div>
+    </fieldset>
+  </form>
+  <button class="btn secondary" id="login-retry" hidden>Повторить</button>
+</div>
+<dialog id="access-code">
+  <h2>Сохраните код восстановления</h2>
+  <p>Если забудете пароль, этот код позволит задать новый. Код показывается один раз и не входит в резервную копию.</p>
+  <code id="recovery-value"></code>
+  <button class="btn" id="recovery-close">Готово</button>
+</dialog>
+<div id="panel-shell" hidden>
 <header>
   <h1 id="device-title">Панель устройства</h1>
   <label class="web-theme">Тема сайта
@@ -135,7 +177,6 @@ button.btn:disabled{opacity:.5;cursor:default}
   <button data-tab="radar">Радар</button>
   <button data-tab="weather">Погода</button>
   <button data-tab="diagnostics">Диагностика</button>
-  <button data-tab="backup">Копии</button>
 </nav>
 <main>
 <section id="tab-device" class="tab active">
@@ -249,7 +290,39 @@ button.btn:disabled{opacity:.5;cursor:default}
       </div>
     </div>
   </div>
-  <p class="hint">Темы и переключатели модулей появятся в следующих этапах; управление агентом/голосом — в консоли xiaozhi.me.</p>
+  <details class="card panel-extra" id="access">
+    <summary>Доступ к веб-панели <span class="pill" id="access-mode"></span></summary>
+    <form id="access-form" method="post">
+      <fieldset>
+        <label class="row access-switch"><input id="access-enabled" type="checkbox" role="switch">Требовать пароль</label>
+        <p class="hint">Защита действует на панель и API. HTTP не шифрует соединение. Используйте отдельный пароль и доверенную сеть.</p>
+        <label id="current-row" hidden>Текущий пароль<input id="access-current" type="password" autocomplete="current-password"></label>
+        <label id="password-row" hidden>Новый пароль<input id="access-password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Не менее 8 символов"></label>
+        <div class="row">
+          <button type="submit" class="btn" id="access-save" hidden>Сохранить</button>
+          <button type="button" class="btn secondary" id="access-logout" hidden>Выйти</button>
+        </div>
+      </fieldset>
+      <p class="hint" role="status" id="access-message"></p>
+    </form>
+  </details>
+  <details class="card panel-extra" id="backups">
+    <summary>Резервные копии</summary>
+    <p>В файл попадут сохранённые настройки устройства, таймеры, слово активации, панели HA, город с координатами и район радара.</p>
+    <p class="hint">Wi-Fi, адрес и токен HA, ключ погоды не переносятся. Храните файл в надёжном месте.</p>
+    <fieldset id="backup-controls" style="border:0;padding:0;min-width:0">
+      <label style="flex-direction:row"><input type="checkbox" id="backup-radio">Включить станции с публичными ссылками</label>
+      <p class="hint">Включайте радио, только если в путях потоков нет личных ключей. Список с параметрами URL будет пропущен целиком.</p>
+      <button id="backup-save" class="btn">Скачать JSON</button>
+      <h2>Восстановление</h2>
+      <p>Открывайте только свои копии. Сначала сравните настройки, затем подтвердите замену. До завершения не отключайте питание.</p>
+      <input id="backup-open" type="file" accept=".json,application/json" style="max-width:100%">
+      <p id="backup-status" role="status"></p>
+      <div id="backup-preview"></div>
+      <button id="backup-apply" class="btn" hidden>Восстановить выбранное</button>
+      <button id="backup-reload" class="btn secondary" hidden>Обновить страницу</button>
+    </fieldset>
+  </details>
 </section>
 
 <section id="tab-ha" class="tab">
@@ -417,29 +490,127 @@ button.btn:disabled{opacity:.5;cursor:default}
     <div id="diag-events"></div>
   </div>
 </section>
-<section id="tab-backup" class="tab">
-  <div class="card">
-    <h2>Резервная копия</h2>
-    <p>В файл попадут сохранённые настройки устройства, таймеры, слово активации, панели HA, город с координатами и район радара.</p>
-    <p class="hint">Wi-Fi, адрес и токен HA, ключ погоды не переносятся. Храните файл в надёжном месте.</p>
-    <fieldset id="backup-controls" style="border:0;padding:0;min-width:0">
-      <label style="flex-direction:row"><input type="checkbox" id="backup-radio">Включить станции с публичными ссылками</label>
-      <p class="hint">Включайте радио, только если в путях потоков нет личных ключей. Список с параметрами URL будет пропущен целиком.</p>
-      <button id="backup-save" class="btn">Скачать JSON</button>
-      <h2>Восстановление</h2>
-      <p>Открывайте только свои копии. Сначала сравните настройки, затем подтвердите замену. До завершения не отключайте питание.</p>
-      <input id="backup-open" type="file" accept=".json,application/json" style="max-width:100%">
-      <p id="backup-status" role="status"></p>
-      <div id="backup-preview"></div>
-      <button id="backup-apply" class="btn" hidden>Восстановить выбранное</button>
-      <button id="backup-reload" class="btn secondary" hidden>Обновить страницу</button>
-    </fieldset>
-  </div>
-</section>
 </main>
 <div id="toast"></div>
+</div>
 <script>
 const $ = (id) => document.getElementById(id);
+async function api(method, path, body) {
+  const options = { method, credentials: 'same-origin', headers: { 'X-Panel-Request': '1' } };
+  if (body !== undefined) {
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
+  const text = await response.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) { data = { error: text }; }
+  if (response.status===401 && path!==authPath) {
+    $('panel-shell').hidden=true;
+    location.reload();
+  }
+  if (!response.ok) {
+    throw new Error((data && data.error) ? data.error : ('HTTP ' + response.status));
+  }
+  return data;
+}
+
+const authPath='/api/v1/auth';
+window.addEventListener('pageshow',e=>{ if(e.persisted) location.reload(); });
+async function authenticate(action,current,password,message,form) {
+  const fields=form.querySelector('fieldset');
+  if(fields.disabled) return;
+  if(password && (password.length<8 || !password.trim() || new TextEncoder().encode(password).length>128)) {
+    message.textContent='Пароль должен содержать от 8 символов до 128 байт.';
+    return;
+  }
+  fields.disabled=true;
+  message.textContent='Проверка…';
+  try {
+    let result=await api('POST',authPath,{action,current,password});
+    const ticket=result.ticket;
+    while(result.pending) {
+      await new Promise(resolve=>setTimeout(resolve,750));
+      result=await api('POST',authPath,{action:'finish',ticket});
+    }
+    if(!result.ok) throw new Error('Не удалось сохранить настройки');
+    form.reset();
+    if(result.recovery) {
+      $('recovery-value').textContent=result.recovery;
+      const dialog=$('access-code');
+      dialog.onclose=()=>location.reload();
+      $('recovery-close').onclick=()=>dialog.close();
+      dialog.showModal();
+    } else location.reload();
+  } catch(e) {
+    message.textContent=e.message;
+    fields.disabled=false;
+  }
+}
+function setupLogin() {
+  const form=$('login-form'), message=$('login-message');
+  let recover=false;
+  form.hidden=false;
+  function refresh() {
+    $('login-password-row').hidden=recover;
+    $('login-code-row').hidden=$('login-new-row').hidden=!recover;
+    $('login-password').required=!recover;
+    $('login-code').required=$('login-new').required=recover;
+    $('login-new').disabled=!recover;
+    $('login-password').disabled=recover;
+    $('login-submit').textContent=recover?'Задать пароль':'Войти';
+    $('login-reset').textContent=recover?'Назад':'Забыли пароль?';
+    message.textContent=recover?'Введите сохранённый код и выберите новый пароль.':'Для входа нужен пароль.';
+  }
+  $('login-reset').onclick=()=>{recover=!recover;form.reset();refresh();};
+  form.onsubmit=e=>{
+    e.preventDefault();
+    authenticate(recover?'recover':'login',recover?$('login-code').value.trim():$('login-password').value,
+      recover?$('login-new').value:'',message,form);
+  };
+  refresh();
+}
+function setupAccess(enabled) {
+  const form=$('access-form'), toggle=$('access-enabled'), current=$('access-current'), password=$('access-password');
+  $('access-mode').textContent=enabled?'Включён':'Без пароля';
+  $('access-logout').hidden=!enabled;
+  toggle.checked=enabled;
+  function refresh() {
+    $('current-row').hidden=!enabled;
+    current.required=enabled;
+    $('password-row').hidden=!toggle.checked;
+    password.required=toggle.checked;
+    password.disabled=!toggle.checked;
+    $('access-save').hidden=!enabled && !toggle.checked;
+    $('access-save').textContent=!enabled?'Сохранить пароль':toggle.checked?'Сменить пароль':'Отключить пароль';
+    $('access-message').textContent='';
+  }
+  toggle.onchange=refresh;
+  refresh();
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if(!enabled && !toggle.checked) return;
+    authenticate(!enabled?'enable':toggle.checked?'change':'disable',enabled?current.value:'',
+      toggle.checked?password.value:'',$('access-message'),form);
+  };
+  $('access-logout').onclick=()=>authenticate('logout','','',$('access-message'),form);
+}
+async function startPanel() {
+  try {
+    const status=await api('GET',authPath);
+    if(!status.allowed) { setupLogin(); return; }
+    setupAccess(status.enabled);
+    $('login-shell').hidden=true;
+    $('panel-shell').hidden=false;
+    initializePanel();
+  } catch(e) {
+    $('login-message').textContent=e.message;
+    $('login-retry').hidden=false;
+    $('login-retry').onclick=()=>location.reload();
+  }
+}
+startPanel();
+function initializePanel() {
 $('web-theme').value = webTheme;
 $('web-theme').onchange = e => {
   webTheme = e.target.value;
@@ -503,22 +674,6 @@ function showToast(message, isError) {
   el.className = 'show' + (isError ? ' err' : '');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.className = ''; }, 3500);
-}
-
-async function api(method, path, body) {
-  const options = { method, credentials: 'same-origin', headers: { 'X-Panel-Request': '1' } };
-  if (body !== undefined) {
-    options.headers['Content-Type'] = 'application/json';
-    options.body = JSON.stringify(body);
-  }
-  const response = await fetch(path, options);
-  const text = await response.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch (e) { data = { error: text }; }
-  if (!response.ok) {
-    throw new Error((data && data.error) ? data.error : ('HTTP ' + response.status));
-  }
-  return data;
 }
 
 function setConn(ok, text) {
@@ -2160,6 +2315,7 @@ $('backup-open').onchange=event=>{
   });
 };
 $('backup-reload').onclick=()=>location.reload();
+}
 </script>
 </body>
 </html>
