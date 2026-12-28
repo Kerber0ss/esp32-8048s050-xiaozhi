@@ -618,7 +618,13 @@ private:
     uint32_t local_hold_until_ = 0;
     lv_timer_t* avatar_timer_ = nullptr;
     bool avatar_active_ = false;
-    // Animation state; only the LVGL task (the timer callback) touches these.
+    // Owned by LVGL callbacks.
+    lv_point_t press_origin_{};
+    bool dragged_ = false;
+    bool sleeping_ = false;
+    int gaze_ = 0;
+    int gaze_target_ = 0;
+    uint32_t gaze_at_ = 0;
     uint32_t next_blink_at_ = 0;
     uint32_t blink_end_at_ = 0;  // 0 while the eyes are open
     uint32_t mouth_level_ = 0;
@@ -832,6 +838,8 @@ private:
                 lv_obj_add_flag(patch, LV_OBJ_FLAG_HIDDEN);
             }
         }
+        sleeping_ = false;
+        gaze_ = gaze_target_ = 0;
         blink_end_at_ = 0;
         mouth_open_ = false;
         return true;
@@ -1348,7 +1356,9 @@ private:
             lv_obj_set_style_border_color(avatar_card_, lv_color_hex(kAccentDeepHex), 0);
             lv_obj_set_style_pad_all(avatar_card_, 0, 0);
             lv_obj_add_flag(avatar_card_, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_add_event_cb(avatar_card_, OnPortraitClicked, LV_EVENT_CLICKED, this);
+            for (auto code : {LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_SHORT_CLICKED}) {
+                lv_obj_add_event_cb(avatar_card_, OnPortraitClicked, code, this);
+            }
             lv_obj_remove_flag(avatar_card_, LV_OBJ_FLAG_SCROLLABLE);
         }
 
@@ -3255,6 +3265,45 @@ private:
         static_cast<SuntonLcdDisplay*>(lv_timer_get_user_data(timer))->TickAvatar();
     }
 
+    void UpdateGazeLocked(uint32_t now) {
+        if (static_cast<int32_t>(now - gaze_at_) >= 0) {
+            gaze_target_ = gaze_target_ ? 0 : (esp_random() & 1 ? 3 : -3);
+            gaze_at_ = now + (gaze_target_ ? 650 : 2200 + esp_random() % 2700);
+        }
+        if (gaze_ == gaze_target_)
+            return;
+        // Reuse the emotion frame. Read from the pristine portrait on each
+        // step so returning to centre restores the original pixels exactly.
+        if (lv_image_get_src(avatar_base_) != &emotion_dsc_) {
+            if (!EnsureFaceBufferLocked()) {
+                gaze_target_ = 0;
+                return;
+            }
+            std::memcpy(emotion_pixels_, sunton_avatar_base_rgb565, kAvatarBaseBytes);
+            ShowFrameLocked();
+        }
+        gaze_ += gaze_target_ > gaze_ ? 1 : -1;
+        for (int cx : {109, 213}) {
+            // Taper displacement at the eyelid and keep the eye corners fixed.
+            for (int y = -20; y <= 20; ++y) {
+                for (int x = -24; x <= 24; ++x) {
+                    const int weight = std::clamp(400 - x * x - y * y, 0, 200);
+                    const int shift = (weight * gaze_ + (gaze_ < 0 ? -100 : 100)) / 200;
+                    const int index = ((191 + y) * kAvatarCanvas + cx + x) * 2;
+                    std::memcpy(emotion_pixels_ + index,
+                                sunton_avatar_base_rgb565 + index - 2 * shift, 2);
+                }
+            }
+        }
+        lv_area_t eyes;
+        lv_obj_get_coords(avatar_box_, &eyes);
+        eyes.x2 = eyes.x1 + 310;
+        eyes.y2 = eyes.y1 + 278;
+        eyes.x1 += 100;
+        eyes.y1 += 210;
+        lv_obj_invalidate_area(avatar_box_, &eyes);
+    }
+
     void TickAvatar() {
         if (dimmed_)
             CheckBrightnessLocked();
@@ -3264,6 +3313,24 @@ private:
             return;
         }
         const uint32_t now = lv_tick_get();
+
+        if (sleeping_ != dimmed_) {
+            sleeping_ = dimmed_;
+            lv_obj_set_flag(avatar_blink_l_, LV_OBJ_FLAG_HIDDEN, !sleeping_);
+            lv_obj_set_flag(avatar_blink_r_, LV_OBJ_FLAG_HIDDEN, !sleeping_);
+            blink_end_at_ = 0;
+            next_blink_at_ = now + kBlinkMinGapMs;
+            gaze_target_ = 0;
+            gaze_at_ = now + 1500;
+            if (sleeping_) {
+                mouth_level_ = 0;
+                mouth_open_ = false;
+                lv_obj_add_flag(avatar_mouth_, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (sleeping_ || page_index_ != 0)
+            return;
+        UpdateGazeLocked(now);
 
         // Blinking: short lid swaps on a randomised schedule.
         if (blink_end_at_ != 0) {
@@ -3320,7 +3387,27 @@ private:
         lv_point_t point{};
         lv_indev_get_point(input, &point);
         if (point.x < kContentX || point.x >= kContentX + kAvatarCardWidth || point.y < kContentY ||
-            point.y >= kContentY + kContentHeight)
+            point.y >= kContentY + kContentHeight) {
+            self->dragged_ = true;
+            return;
+        }
+        auto code = lv_event_get_code(event);
+        if (code == LV_EVENT_PRESSED) {
+            self->press_origin_ = point;
+            self->dragged_ = false;
+        }
+        if (std::abs(point.x - self->press_origin_.x) > 16 ||
+            std::abs(point.y - self->press_origin_.y) > 16)
+            self->dragged_ = true;
+        if (code != LV_EVENT_SHORT_CLICKED) {
+            const int dx = point.x - kContentX - kAvatarCardWidth / 2;
+            self->gaze_target_ = std::clamp(dx / 40, -4, 4);
+            self->gaze_at_ = lv_tick_get() + 850;
+            if (code == LV_EVENT_PRESSED)
+                self->next_blink_at_ = lv_tick_get();
+            return;
+        }
+        if (self->dragged_)
             return;
         auto& app = Application::GetInstance();
         const DeviceState state = app.GetDeviceState();
