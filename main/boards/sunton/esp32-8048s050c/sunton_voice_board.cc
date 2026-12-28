@@ -2,9 +2,11 @@
 
 #ifdef CONFIG_SUNTON_VOICE
 
+#include <optional>
 #include "avatar_background.h"
 #include "config.h"
 #include "device_clock.h"
+#include "energy_view.h"
 #include "sunton_audio_codec.h"
 #include "wifi_board.h"
 
@@ -43,11 +45,14 @@
 #include <material_symbols.h>
 #include <wifi_manager.h>
 #include <wifi_picker.h>
+#include <array>
+#include "home_assistant/ha_icons.inc"
 
 // Extra font sizes from the xiaozhi-fonts component (compiled unconditionally).
 LV_FONT_DECLARE(sun_extra_16);
 LV_FONT_DECLARE(sun_extra_30);
 LV_FONT_DECLARE(font_noto_sans_basic_16_4);
+LV_FONT_DECLARE(font_noto_sans_basic_20_4);
 LV_FONT_DECLARE(font_noto_sans_basic_30_4);
 LV_FONT_DECLARE(font_material_symbols_20_4);
 LV_FONT_DECLARE(font_material_symbols_30_4);
@@ -559,7 +564,7 @@ private:
     lv_obj_t* spectrum_bars_[kSpectrumBars] = {};
     // Home Assistant page.
     lv_obj_t* ha_rows_ = nullptr;
-    lv_obj_t* ha_title_ = nullptr;
+    lv_obj_t* ha_tabs_[3] = {};
     lv_obj_t* ha_prev_ = nullptr;
     lv_obj_t* ha_next_ = nullptr;
     lv_obj_t* ha_number_ = nullptr;
@@ -573,6 +578,7 @@ private:
     unsigned ha_ticks_ = 0;
     std::string ha_signature_;
     std::vector<ha::Entity> ha_entities_;
+    std::optional<ha::EnergyValues> energy_;
     panel::WeatherConfig weather_config_cache_;
     lv_timer_t* widgets_timer_ = nullptr;
     lv_timer_t* spectrum_timer_ = nullptr;
@@ -1593,11 +1599,12 @@ private:
             return;
         }
         lv_obj_set_style_pad_all(card, 0, 0);
-        ha_title_ = MakeLabel(card, "Дом", TitleFont(), kTextHex);
-        if (ha_title_) {
-            lv_obj_set_pos(ha_title_, 17, 6);
-            lv_obj_set_width(ha_title_, 415);
-            lv_label_set_long_mode(ha_title_, LV_LABEL_LONG_DOT);
+        constexpr const char* tabs[] = {"Дом", "Энергия", "Світло"};
+        for (int i = 0; i < 3; ++i) {
+            ha_tabs_[i] = MakeIconButton(card, tabs[i], 132, 44, kPanelAltHex, kTextHex, OnHaTab, i,
+                                         BodyFont());
+            if (ha_tabs_[i])
+                lv_obj_set_pos(ha_tabs_[i], 17 + i * 140, 6);
         }
         ha_prev_ = MakeIconButton(card, MATERIAL_SYMBOLS_KEYBOARD_ARROW_LEFT, 48, 44, kPanelAltHex,
                                   kTextHex, OnHaPanel, -1, SmallIconFont());
@@ -1627,7 +1634,26 @@ private:
             lv_obj_set_size(ha_rows_, 658, 322);
             lv_obj_set_scroll_dir(ha_rows_, LV_DIR_VER);
             lv_obj_set_scrollbar_mode(ha_rows_, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_add_event_cb(
+                ha_rows_,
+                [](lv_event_t* e) {
+                    auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(e));
+                    if (!self->energy_)
+                        return;
+                    lv_area_t a{};
+                    lv_obj_get_coords(self->ha_rows_, &a);
+                    sunton::DrawEnergy(lv_event_get_layer(e), a.x1, a.y1, *self->energy_,
+                                       BodyFont(), &font_noto_sans_basic_20_4, TitleFont(),
+                                       self->light_ui_);
+                },
+                LV_EVENT_DRAW_MAIN, this);
         }
+    }
+
+    static void OnHaTab(lv_event_t* event) {
+        auto* self = static_cast<SuntonLcdDisplay*>(lv_event_get_user_data(event));
+        ha::SelectView(static_cast<ha::View>(Action(event)));
+        self->RefreshHaPageLocked();
     }
 
     static void OnHaPanel(lv_event_t* event) {
@@ -1637,7 +1663,7 @@ private:
     }
     static void OnHaRefresh(lv_event_t* event) {
         (void)event;
-        ha::RefreshAsync();
+        ha::RefreshAsync({}, true);
     }
 
     static void OnHaEntityClicked(lv_event_t* event) {
@@ -1654,6 +1680,72 @@ private:
         ha::RefreshAsync(entity_id);
     }
 
+    void DrawOutagesLocked(const ha::Panel& page) {
+        auto label = [&](lv_obj_t* parent, int x, int y, int width, const char* text,
+                         uint32_t color, bool large = false) {
+            auto* obj = MakeLabel(parent, text, large ? TitleFont() : BodyFont(), color);
+            if (!obj)
+                return;
+            lv_obj_set_pos(obj, x, y);
+            lv_obj_set_width(obj, width);
+            lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
+        };
+        auto rect = [&](int x, int y, int w, int h, uint32_t color, int r) {
+            auto* obj = lv_obj_create(ha_rows_);
+            if (!obj)
+                return obj;
+            lv_obj_remove_style_all(obj);
+            lv_obj_set_pos(obj, x, y);
+            lv_obj_set_size(obj, w, h);
+            lv_obj_set_style_radius(obj, r, 0);
+            lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
+            lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+            lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+            return obj;
+        };
+        constexpr uint32_t outage = 0xF28C60;
+        const int count = ha_entities_.size();
+        constexpr int cols = 3, h = 78;
+        for (int i = 0; i < count; ++i) {
+            const auto& item = ha_entities_[i];
+            int w = 666 / std::min(cols, count - i / cols * cols);
+            auto* tile = rect(i % cols * w, i / cols * (h + 8), w - 8, h, kPanelAltHex, 13);
+            if (!tile)
+                continue;
+            label(tile, 10, h / 2 - 29, w - 26, item.name.c_str(), kMutedHex);
+            auto color = item.state == "Нет данных" ? kMutedHex
+                         : item.state == "Нет"      ? outage
+                                                    : kAccentHex;
+            label(tile, 10, h / 2 - 4, w - 26, item.state.c_str(), color);
+        }
+        const auto& graph = page.timeline;
+        if (graph.minute < 0)
+            return;
+        constexpr int left = 113, width = 528;
+        for (int i = 0; i <= 4; i++)
+            label(ha_rows_, left + i * width / 4 - 9, 91, 26, std::to_string(i * 6).c_str(),
+                  kMutedHex);
+        auto band = [&](int y, const char* title, const std::vector<ha::Span>& spans, bool mark) {
+            label(ha_rows_, 0, y, 110, title, kTextHex);
+            rect(left, y, width, 24, kPanelAltHex, 4);
+            for (const auto& span : spans) {
+                int a = span.start * width / 1440, b = span.end * width / 1440;
+                rect(left + a, y, std::max(1, b - a), 24, span.powered ? kAccentHex : outage, 2);
+            }
+            if (mark)
+                rect(left + graph.minute * width / 1440, y - 4, 2, 32, kTextHex, 0);
+        };
+        band(122, "ГПВ", graph.today, true);
+        band(163, "Факт", graph.actual, true);
+        band(204, "Завтра", graph.tomorrow, false);
+        label(ha_rows_, 0, 248, 110, "Нет сети", outage);
+        label(ha_rows_, 112, 248, 112, "Есть сеть", kAccentHex);
+        label(ha_rows_, 226, 248, 425, graph.grid_since.c_str(), kTextHex);
+        label(ha_rows_, 0, 280, 655, "ГПВ и завтра — плановые отключения. Факт — датчик HA.",
+              kMutedHex);
+    }
+
     void RefreshHaPageLocked() {
         if (ha_rows_ == nullptr) {
             return;
@@ -1662,31 +1754,85 @@ private:
         ha::Panel page;
         auto entities = ha::GetCachedEntities(status, &page);
         auto number = std::to_string(page.index + 1) + "/" + std::to_string(page.count);
-        std::string signature = number + ":" + page.title + ":" + status;
+        const bool home = page.view == ha::View::Home;
+        std::string signature = number + ":" + page.title + ":" + status + ":" +
+                                std::to_string(int(page.view)) + ":" +
+                                std::to_string(page.timeline.minute) + page.timeline.grid_since;
+        for (auto* band : {&page.timeline.today, &page.timeline.tomorrow, &page.timeline.actual}) {
+            signature += "|";
+            for (const auto& span : *band)
+                signature += std::to_string(span.start) + (span.powered ? "+" : "-") +
+                             std::to_string(span.end) + ",";
+        }
         for (const auto& entity : entities) {
             const auto& b = entity.box;
-            signature += entity.entity_id + ":" + entity.name + "=" + entity.state + ";" +
-                         std::to_string(b.x) + "," + std::to_string(b.y) + "," +
-                         std::to_string(b.w) + "," + std::to_string(b.h) + ":" +
-                         std::to_string(entity.icon);
+            signature += std::string(entity.meter ? entity.meter : "") + ":" + entity.entity_id +
+                         ":" + entity.name + "=" + entity.state + ";" + std::to_string(b.x) + "," +
+                         std::to_string(b.y) + "," + std::to_string(b.w) + "," +
+                         std::to_string(b.h) + ":" + std::to_string(entity.icon);
         }
         if (signature == ha_signature_) {
             return;
         }
-        if (ha_title_)
-            lv_label_set_text(ha_title_, page.title.c_str());
+        for (int i = 0; i < 3; i++) {
+            if (auto* tab = ha_tabs_[i]) {
+                bool active = i == int(page.view);
+                lv_obj_set_style_border_width(tab, active ? 2 : 0, 0);
+                lv_obj_set_style_border_color(tab, AccentColor(), 0);
+            }
+        }
         if (ha_number_)
             lv_label_set_text(ha_number_, number.c_str());
         for (auto* item : {ha_prev_, ha_number_, ha_next_})
-            SetWidgetVisible(item, page.count > 1);
+            SetWidgetVisible(item, home && page.count > 1);
         ha_signature_ = signature;
         ha_entities_ = std::move(entities);
         lv_obj_clean(ha_rows_);
+        const bool energy = page.view == ha::View::Energy;
+        energy_.reset();
+        if (energy)
+            energy_.emplace(ha_entities_);
+        lv_obj_set_pos(ha_rows_, 17, energy ? 59 : 79);
+        lv_obj_set_size(ha_rows_, 658, energy ? 344 : 322);
+        lv_obj_invalidate(ha_rows_);
         if (ha_status_) {
-            if (status.empty())
-                status = ha_entities_.empty() ? "Добавьте карточки в веб-панели HA"
-                                              : "Сущностей: " + std::to_string(ha_entities_.size());
-            lv_label_set_text(ha_status_, status.c_str());
+            auto* tag = ha_status_;
+            const bool warning = !status.empty();
+            lv_obj_set_pos(tag, energy ? 446 : 17, energy ? 10 : 51);
+            lv_obj_set_width(tag, energy ? 180 : 610);
+            lv_obj_set_style_pad_ver(tag, energy ? 6 : 0, 0);
+            lv_obj_set_style_radius(tag, 18, 0);
+            lv_obj_set_style_text_align(tag, energy ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_bg_opa(tag, energy ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+            bool ok = energy && !warning && energy_->connected;
+            lv_obj_set_style_bg_color(tag, ok ? lv_color_hex(0x113c35) : PanelAltColor(), 0);
+            lv_obj_set_style_text_color(tag,
+                                        ok       ? lv_color_hex(0x55e6ae)
+                                        : energy ? lv_color_hex(0xf4bc6a)
+                                                 : MutedColor(),
+                                        0);
+            if (energy) {
+                if (!warning)
+                    status = energy_->grid;
+                else if (!ha_entities_.empty())
+                    status = "Старые данные";
+                else if (status.starts_with("Выберите"))
+                    status = "Настройте HA";
+            } else if (home) {
+                if (status.empty())
+                    status = ha_entities_.empty()
+                                 ? "Добавьте карточки в веб-панели HA"
+                                 : "Сущностей: " + std::to_string(ha_entities_.size());
+                status = page.title + "   " + status;
+            } else if (status.empty())
+                status = "Сегодня и завтра · время устройства";
+            lv_label_set_text(tag, status.c_str());
+        }
+        if (energy)
+            return;
+        if (!home) {
+            DrawOutagesLocked(page);
+            return;
         }
         for (size_t index = 0; index < ha_entities_.size(); ++index) {
             const ha::Entity& entity = ha_entities_[index];
@@ -1712,24 +1858,35 @@ private:
                 MakeLabel(row, entity.button && entity.can_toggle ? "Нажать" : entity.state.c_str(),
                           box.h > 1 ? TitleFont() : BodyFont(),
                           on || (entity.button && entity.can_toggle) ? kAccentHex : kTextHex);
-            // Persistent icon IDs, in the same order as haIcons in panel_ui.cc.
-            static constexpr const char* icons[] = {nullptr,
-                                                    MATERIAL_SYMBOLS_DEVICE_THERMOSTAT,
-                                                    MATERIAL_SYMBOLS_BATTERY_ANDROID_FRAME_BOLT,
-                                                    MATERIAL_SYMBOLS_BRIGHTNESS_6,
-                                                    MATERIAL_SYMBOLS_POWER_SETTINGS_NEW,
-                                                    MATERIAL_SYMBOLS_HOME,
-                                                    MATERIAL_SYMBOLS_LOCK,
-                                                    MATERIAL_SYMBOLS_WIFI,
-                                                    MATERIAL_SYMBOLS_MUSIC_NOTE,
-                                                    MATERIAL_SYMBOLS_FAVORITE,
-                                                    MATERIAL_SYMBOLS_SCHEDULE,
-                                                    MATERIAL_SYMBOLS_NOTIFICATIONS,
-                                                    MATERIAL_SYMBOLS_STAR};
-            static_assert(sizeof(icons) / sizeof(icons[0]) == ha::kIconCount + 1);
+            static_assert(std::size(kHaGlyphs) - 1 + std::size(kHaMasks) == ha::kIconCount);
             int left = 12;
             if (entity.icon > 0 && entity.icon <= ha::kIconCount) {
-                if (auto* glyph = MakeLabel(row, icons[entity.icon], SmallIconFont(), kAccentHex)) {
+                lv_obj_t* glyph = nullptr;
+                if (size_t(entity.icon) < std::size(kHaGlyphs)) {
+                    glyph = MakeLabel(row, kHaGlyphs[entity.icon], SmallIconFont(), kAccentHex);
+                } else {
+                    static constexpr auto masks = [] {
+                        std::array<lv_image_dsc_t, std::size(kHaMasks)> out{};
+                        for (size_t i = 0; i < out.size(); ++i) {
+                            auto& image = out[i];
+                            image.header.magic = LV_IMAGE_HEADER_MAGIC;
+                            image.header.cf = LV_COLOR_FORMAT_A8;
+                            image.header.w = 20;
+                            image.header.h = 20;
+                            image.header.stride = 20;
+                            image.data_size = sizeof(kHaMasks[i]);
+                            image.data = kHaMasks[i];
+                        }
+                        return out;
+                    }();
+                    glyph = lv_image_create(row);
+                    if (glyph) {
+                        lv_image_set_src(glyph, &masks[entity.icon - std::size(kHaGlyphs)]);
+                        lv_obj_set_style_image_recolor(glyph, AccentColor(), 0);
+                        lv_obj_set_style_image_recolor_opa(glyph, LV_OPA_COVER, 0);
+                    }
+                }
+                if (glyph) {
                     lv_obj_align(glyph, LV_ALIGN_LEFT_MID, left, 0);
                     left += 28;
                 }
@@ -3073,6 +3230,8 @@ private:
                 ha::RefreshAsync();
             }
         }
+        if (flags.home_assistant && device_clock::IsTimeSet())
+            ha::PollLight();
         if (page_index_ == 4)
             RefreshRadarLocked();
         else
