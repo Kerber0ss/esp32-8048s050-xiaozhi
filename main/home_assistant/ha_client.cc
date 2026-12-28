@@ -1,4 +1,5 @@
 #include "home_assistant/ha_client.h"
+#include "diagnostics.h"
 
 #include <algorithm>
 #include <memory>
@@ -57,8 +58,8 @@ bool IsToggleable(const std::string& entity_id) {
     return false;
 }
 
-bool Request(const std::string& path, const std::string& body, std::string* response,
-             std::string* error, bool* retry = nullptr) {
+bool PerformRequest(const std::string& path, const std::string& body, std::string* response,
+                    std::string* error, bool* retry = nullptr) {
     auto& store = panel::PanelStorage::GetInstance();
     std::string token, url;
     auto config = store.GetHomeAssistant(&token);
@@ -129,6 +130,14 @@ bool Request(const std::string& path, const std::string& body, std::string* resp
     }
     http->Close();
     return true;
+}
+
+bool Request(const std::string& path, const std::string& body, std::string* response,
+             std::string* error, bool* retry = nullptr) {
+    bool ok = PerformRequest(path, body, response, error, retry);
+    if (!ok)
+        diagnostics::Record(diagnostics::HaError);
+    return ok;
 }
 
 // Legacy dashboards are a stack of full-width rows.
