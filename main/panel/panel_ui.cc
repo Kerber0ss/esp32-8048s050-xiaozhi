@@ -294,7 +294,7 @@ button.btn:disabled{opacity:.5;cursor:default}
         <select id="ha-queue" disabled><option value="">Не выбрана</option></select>
       </label>
       <p class="hint">График по очереди загружается напрямую из E-Svitlo Сумы. Установите часовой пояс Europe/Kyiv. Полоса «Факт» берётся из истории датчика сети HA.</p>
-      <p class="hint">Изменения сохраняются вместе с дашбордом. Мощность АКБ отображается со знаком из HA.</p>
+      <p class="hint">Изменения сохраняются вместе с дашбордом. Для АКБ минус означает зарядку, плюс — разряд. Если для автономности выбран заряд в %, время оценивается по текущей нагрузке до остатка 10%. Для резерва в А·ч выберите также напряжение АКБ.</p>
     </details>
     <div class="row between"><span class="hint" id="ha-bytes"></span><span class="hint">4 × 5 ячеек на панель</span></div>
     <div class="row" style="margin-top:12px">
@@ -856,9 +856,14 @@ let haPages = [], pageIndex = 0, selected = 0;
 const haSnapshot = new Map();
 const isButton = id => /^(button|input_button)\./.test(id);
 let haPower = {};
-const powerLabels = {grid:'Наличие сети',voltage:'Напряжение сети',load:'Потребление дома',
-  soc:'Заряд АКБ',battery:'Мощность АКБ',inverter:'Инвертор',runtime:'Автономность',
-  import:'Мощность сети'};
+const powerLabels = {
+  grid:'Наличие сети',import:'Мощность сети · Вт',voltage:'Напряжение сети · В',
+  outputVoltage:'Выходное напряжение инвертора · В',inverter:'Состояние инвертора',
+  load:'Потребление дома · Вт',soc:'Заряд АКБ · %',battery:'Мощность АКБ · Вт',
+  batteryVoltage:'Напряжение АКБ · В',temperature:'Температура АКБ · °C',
+  runtime:'Автономность · время или заряд в %',today:'Расход дома за сегодня · кВт·ч',
+  reserve:'Резерв АКБ · кВт·ч или А·ч'
+};
 const queueSelect=$('ha-queue');
 for(let n=1;n<=6;n++)for(const part of [1,2]){
   const queue=n+'.'+part;

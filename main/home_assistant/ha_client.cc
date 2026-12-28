@@ -208,7 +208,12 @@ constexpr Meter meters[] = {{"grid", "Сеть", 4},
                             {"battery", "Мощность АКБ", 2},
                             {"inverter", "Инвертор", 4},
                             {"runtime", "Автономность", 10},
-                            {"import", "Мощность сети", 4}};
+                            {"import", "Мощность сети", 4},
+                            {"outputVoltage", "Выход инвертора", 3},
+                            {"batteryVoltage", "Напряжение АКБ", 2},
+                            {"temperature", "Температура АКБ", 1},
+                            {"today", "За сегодня", 5},
+                            {"reserve", "Резерв", 2}};
 bool ValidMeters(const cJSON* config) {
     if (!cJSON_IsObject(config))
         return false;
@@ -453,7 +458,7 @@ bool Power(Panel& page, const cJSON* config, std::vector<Entity>& result, std::s
             ids += ",";
         ids += "'" + id + "'";
         int i = result.size();
-        result.push_back({id, m.label, "", false, {i % 2 * 2, i / 2, 2, 1}, false, m.icon});
+        result.push_back({id, m.label, "", false, {i % 2 * 2, i / 2, 2, 1}, false, m.icon, m.key});
     }
     if (ids.empty() && !light) {
         error = "Выберите источники в веб-панели HA";

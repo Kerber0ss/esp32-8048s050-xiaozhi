@@ -91,6 +91,7 @@ inline void vTaskDelete(void*) {}
 MAIN = r'''
 #include "board.h"
 #include "home_assistant/ha_client.h"
+#include "home_assistant/energy_values.h"
 #include "home_assistant/sumy_schedule.h"
 namespace panel {
 PanelStorage& PanelStorage::GetInstance() { static PanelStorage store; return store; }
@@ -211,6 +212,31 @@ int main() {
     cards=ha::GetCachedEntities(error,&page);
     assert(error.empty() && page.view==ha::View::Energy && cards.size()==2);
     assert(cards[0].state=="Нет данных" && cards[1].state=="76 %" && !cards[0].can_toggle);
+    auto partial=ha::EnergyValues(cards);
+    assert(partial.charge=="76%" && partial.grid_power=="--" && partial.segments==24);
+    assert(!partial.grid_flow && !partial.house_flow && !partial.connected && !partial.offline);
+    assert(valid(R"({"pages":[{"title":"A","cards":[]}],"energy":{"outputVoltage":"sensor.volts",
+        "batteryVoltage":"sensor.battery","temperature":"sensor.temp","today":"sensor.today",
+        "reserve":"sensor.ah","runtime":"sensor.soc","soc":"sensor.soc"}})"));
+    auto meter=[](const char* key,const char* reading){
+        ha::Entity entity;entity.meter=key;entity.state=reading;return entity;
+    };
+    ha::EnergyValues live({meter("grid","Есть"),meter("voltage","231 V"),meter("outputVoltage","230 V"),
+        meter("load","500 W"),meter("import","1.7 kW"),meter("inverter","Есть"),meter("soc","80 %"),
+        meter("battery","-1200 W"),meter("batteryVoltage","25 V"),meter("temperature","24 °C"),
+        meter("today","8400 Wh"),meter("reserve","160 Ah"),meter("runtime","80 %")});
+    assert(live.connected && live.grid_flow && live.house_flow && !live.reverse);
+    assert(live.grid_voltage=="231 В" && live.output_voltage=="230 В");
+    assert(live.grid_power=="1 700 Вт" && live.mode=="Зарядка" && live.direction==1);
+    assert(live.reserve=="4 кВт·ч" && live.runtime=="~ 7 ч 0 мин" && live.today=="8,4 кВт·ч");
+    assert(live.segments==26 && live.battery_power=="1 200 Вт");
+    ha::EnergyValues outage({meter("grid","Нет"),meter("inverter","Есть"),meter("battery","210 W"),
+        meter("runtime","380 min"),meter("outputVoltage","50 Hz"),meter("load","0.21 kW")});
+    assert(outage.offline && !outage.grid_flow && outage.house_flow && outage.mode=="Разряд");
+    assert(outage.output_voltage=="--" && outage.runtime=="6 ч 20 мин");
+    ha::EnergyValues missing({meter("soc","101 %"),meter("load","0 W"),meter("reserve","12 Ah"),
+        meter("runtime","76 %"),meter("batteryVoltage","unavailable")});
+    assert(missing.segments==-1 && missing.runtime=="--" && missing.reserve=="--");
     assert(payload.find("sensor.soc")!=std::string::npos);
     ha::RefreshAsync();
     statuses={401};

@@ -25,6 +25,7 @@ struct Entity {
     Box box{};
     bool button = false;
     int icon = 0;
+    const char* meter = nullptr;  // Static configuration key for energy readings.
 };
 
 bool ValidateDashboard(const cJSON* cards, std::string& error);
