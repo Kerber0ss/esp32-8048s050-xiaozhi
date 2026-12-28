@@ -354,7 +354,8 @@ bool ValidateStationFields(const std::string& name, const std::string& url, std:
 esp_err_t HandleIndex(httpd_req_t* req) {
     SetCommonHeaders(req, true);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
-    return httpd_resp_send(req, kPanelHtml, HTTPD_RESP_USE_STRLEN);
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    return httpd_resp_send(req, kPanelHtml, kPanelHtmlEnd - kPanelHtml);
 }
 
 cJSON* BuildSettingsJson(const std::optional<int>& volume_override = std::nullopt,

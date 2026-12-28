@@ -11,7 +11,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PLAYER = ROOT / "main" / "radio" / "radio_player.cc"
 PANEL_SERVER = ROOT / "main" / "panel" / "panel_server.cc"
-PANEL_UI = ROOT / "main" / "panel" / "panel_ui.cc"
+PANEL_UI = ROOT / "main" / "panel" / "panel_ui.html"
 APPLICATION = ROOT / "main" / "application.cc"
 MCP_SERVER = ROOT / "main" / "mcp_server.cc"
 CMAKE = ROOT / "main" / "CMakeLists.txt"

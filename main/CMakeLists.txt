@@ -51,7 +51,6 @@ set(SOURCES "audio/audio_codec.cc"
             "radar/service.cc"
             "panel/panel_server.cc"
             "panel/panel_storage.cc"
-            "panel/panel_ui.cc"
             "panel/panel_validation.cc"
             "main.cc"
             )
@@ -391,6 +390,9 @@ idf_component_register(SRCS ${SOURCES}
 # Keep project-owned C++ on GNU C++23. ESP-IDF 6 may default to a newer
 # dialect; pin the baseline so main/ does not depend on it.
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    include("${PROJECT_DIR}/scripts/gzip_page.cmake")
+    embed_gzip_page(${COMPONENT_LIB} "${CMAKE_CURRENT_SOURCE_DIR}/panel/panel_ui.html"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/panel/ha_icons.inc")
     target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++23>)
     # Bound individual frames in project-owned code; task call chains still need runtime checks.
     target_compile_options(${COMPONENT_LIB} PRIVATE

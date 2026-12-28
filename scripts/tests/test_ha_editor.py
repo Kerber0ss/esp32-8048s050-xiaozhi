@@ -30,7 +30,7 @@ class HaEditorTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js unavailable")
     def test_energy_search(self):
-        panel = (ROOT / "main/panel/panel_ui.cc").read_text()
+        panel = (ROOT / "main/panel/panel_ui.html").read_text()
         source = panel[panel.index("function powerChoices"):panel.index("function drawPower")]
         subprocess.run(["node", "-e", source + r"""
 const assert=require("node:assert/strict");

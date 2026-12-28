@@ -16,7 +16,6 @@ if(IDF_VERSION_MAJOR GREATER_EQUAL 6)
         INCLUDE_DIRS
             "include"
         EMBED_TXTFILES
-            "assets/wifi_configuration.html"
             "assets/wifi_configuration_done.html"
         REQUIRES "esp_timer" "esp_http_server" "esp_wifi" "nvs_flash"
         PRIV_REQUIRES "http_parser"
@@ -37,10 +36,14 @@ else()
         INCLUDE_DIRS
             "include"
         EMBED_TXTFILES
-            "assets/wifi_configuration.html"
             "assets/wifi_configuration_done.html"
         REQUIRES "esp_timer" "esp_http_server" "esp_wifi" "nvs_flash" "json"
         PRIV_REQUIRES "http_parser"
     )
 endif()
 
+
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    include("${PROJECT_DIR}/scripts/gzip_page.cmake")
+    embed_gzip_page(${COMPONENT_LIB} "${CMAKE_CURRENT_SOURCE_DIR}/assets/wifi_configuration.html")
+endif()

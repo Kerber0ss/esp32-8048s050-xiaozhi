@@ -16,7 +16,7 @@ class AvatarStorageTests(unittest.TestCase):
         self.assertIn("kEmotionPlates", board)
         self.assertNotIn("avatar::Load", board)
         self.assertNotIn("avatar_storage.cc", (ROOT / "main/CMakeLists.txt").read_text())
-        for name in ("panel_ui.cc", "panel_server.cc"):
+        for name in ("panel_ui.html", "panel_server.cc"):
             source = (ROOT / "main/panel" / name).read_text()
             self.assertNotIn("/api/v1/avatar", source)
             self.assertNotIn("avatar-upload", source)
