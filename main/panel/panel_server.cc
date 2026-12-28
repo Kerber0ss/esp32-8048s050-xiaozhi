@@ -639,9 +639,10 @@ esp_err_t HandleOta(httpd_req_t* req) {
         memcmp(header.profile, profile, sizeof(profile)) || !VerifyHeader(header, signature))
         return SendError(req, "400 Bad Request", "Проверьте подпись и профиль пакета OTA");
     std::unique_ptr<uint8_t[]> buffer(new (std::nothrow) uint8_t[kChunk]);
-    if (!buffer || !MatchesFlash(nullptr, 3072, header.table, buffer.get()) ||
-        !MatchesFlash(assets, header.assets_size, header.assets, buffer.get()))
-        return SendError(req, "409 Conflict", "Не удалось подтвердить разметку и ресурсы");
+    if (!buffer)
+        return SendError(req, "500 Internal Server Error", "Недостаточно памяти");
+
+    // Reading the assets from SPI flash also competes with RGB scanout from PSRAM.
     struct UpdateScreen {
         Display* display = Board::GetInstance().GetDisplay();
         UpdateScreen() {
@@ -653,6 +654,15 @@ esp_err_t HandleOta(httpd_req_t* req) {
                 display->SetFirmwareUpdateMode(false);
         }
     } screen;
+
+    if (!MatchesFlash(nullptr, 3072, header.table, buffer.get()))
+        return SendError(req, "409 Conflict", "Не удалось подтвердить разметку и ресурсы");
+    const auto assets_start = esp_timer_get_time();
+    if (!MatchesFlash(assets, header.assets_size, header.assets, buffer.get()))
+        return SendError(req, "409 Conflict", "Не удалось подтвердить разметку и ресурсы");
+    ESP_LOGI(kTag, "OTA verified %lu asset bytes in %lld ms",
+             static_cast<unsigned long>(header.assets_size),
+             (esp_timer_get_time() - assets_start) / 1000);
     esp_ota_handle_t handle;
     if (esp_ota_begin(target, header.image_size, &handle) != ESP_OK)
         return SendError(req, "409 Conflict", "Резервный слот недоступен");

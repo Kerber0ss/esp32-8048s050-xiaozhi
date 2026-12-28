@@ -70,14 +70,20 @@ class PanelOtaTests(unittest.TestCase):
 #include <memory>
 #include <vector>
 #define BOARD_NAME "esp32-8048s050c-voice"
+#define ESP_LOGI(...)
 using esp_err_t = int;
 using esp_ota_handle_t = int;
 constexpr int ESP_OK=0, ESP_FAIL=-1, ESP_PARTITION_TYPE_DATA=0, ESP_PARTITION_SUBTYPE_ANY=0,
               kDeviceStateIdle=0, OTA_WITH_SEQUENTIAL_WRITES=0;
 constexpr size_t kChunk=4096;
 struct Partition { size_t size=16384; } targetSlot, resources;
-int covers=0;
-struct Display { void SetFirmwareUpdateMode(bool on) { covers+=on?1:-1; } };
+int covers=0, cover_starts=0;
+struct Display {
+    void SetFirmwareUpdateMode(bool on) {
+        covers+=on?1:-1;
+        cover_starts+=on;
+    }
+};
 struct Board {
     static Board GetInstance() { return {}; }
     Display* GetDisplay() { static Display d; return &d; }
@@ -115,6 +121,7 @@ int esp_ota_set_boot_partition(Partition* slot) {
 }
 int HandleReboot(httpd_req_t*) { ++reboots; return ESP_OK; }
 bool MatchesFlash(Partition* p,size_t,const uint8_t*,uint8_t*) {
+    assert(covers==1);
     return p==&targetSlot ? intact : compatible;
 }
 ''' + definition(server, "struct OtaHeader") + r''';
@@ -134,8 +141,9 @@ int main() {
     };
     assert(upload(0,true)==ESP_FAIL);
     verified=false; assert(upload()==ESP_FAIL); verified=true;
+    assert(cover_starts==0);
     compatible=false; assert(upload()==ESP_FAIL); compatible=true;
-    assert(begins==0);
+    assert(begins==0 && cover_starts==1 && covers==0);
     assert(upload(1)==ESP_FAIL && aborts==1 && writes==4096);
     intact=false; assert(upload()==ESP_FAIL); intact=true;
     assert(selects==0 && reboots==0 && covers==0);
