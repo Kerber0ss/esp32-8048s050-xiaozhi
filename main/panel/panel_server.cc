@@ -617,7 +617,7 @@ esp_err_t HandleOta(httpd_req_t* req) {
     if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle ||
         esp_ota_get_boot_partition() != esp_ota_get_running_partition())
         return SendError(req, "409 Conflict", "Устройство занято или ожидает перезагрузки");
-    const auto deadline = esp_timer_get_time() + 180000000;
+    const auto deadline = esp_timer_get_time() + 600000000;
     auto receive = [&](void* dst, size_t size) {
         auto ptr = static_cast<char*>(dst);
         while (size) {
@@ -642,8 +642,19 @@ esp_err_t HandleOta(httpd_req_t* req) {
     if (!buffer || !MatchesFlash(nullptr, 3072, header.table, buffer.get()) ||
         !MatchesFlash(assets, header.assets_size, header.assets, buffer.get()))
         return SendError(req, "409 Conflict", "Не удалось подтвердить разметку и ресурсы");
+    struct UpdateScreen {
+        Display* display = Board::GetInstance().GetDisplay();
+        UpdateScreen() {
+            if (display)
+                display->SetFirmwareUpdateMode(true);
+        }
+        ~UpdateScreen() {
+            if (display)
+                display->SetFirmwareUpdateMode(false);
+        }
+    } screen;
     esp_ota_handle_t handle;
-    if (esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK)
+    if (esp_ota_begin(target, header.image_size, &handle) != ESP_OK)
         return SendError(req, "409 Conflict", "Резервный слот недоступен");
     for (size_t left = header.image_size; left;) {
         size_t count = std::min(left, kChunk);
@@ -657,6 +668,7 @@ esp_err_t HandleOta(httpd_req_t* req) {
         !MatchesFlash(target, header.image_size, header.image, buffer.get()) ||
         esp_ota_set_boot_partition(target) != ESP_OK)
         return SendError(req, "400 Bad Request", "Ошибка проверки или выбора прошивки");
+    screen.display = nullptr;  // Keep the cover up until the scheduled restart.
     return HandleReboot(req);
 }
 

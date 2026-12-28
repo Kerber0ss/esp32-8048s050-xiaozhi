@@ -76,6 +76,12 @@ constexpr int ESP_OK=0, ESP_FAIL=-1, ESP_PARTITION_TYPE_DATA=0, ESP_PARTITION_SU
               kDeviceStateIdle=0, OTA_WITH_SEQUENTIAL_WRITES=0;
 constexpr size_t kChunk=4096;
 struct Partition { size_t size=16384; } targetSlot, resources;
+int covers=0;
+struct Display { void SetFirmwareUpdateMode(bool on) { covers+=on?1:-1; } };
+struct Board {
+    static Board GetInstance() { return {}; }
+    Display* GetDisplay() { static Display d; return &d; }
+};
 struct Application {
     static Application GetInstance() { return {}; }
     int GetDeviceState() { return kDeviceStateIdle; }
@@ -132,8 +138,8 @@ int main() {
     assert(begins==0);
     assert(upload(1)==ESP_FAIL && aborts==1 && writes==4096);
     intact=false; assert(upload()==ESP_FAIL); intact=true;
-    assert(selects==0 && reboots==0);
-    assert(upload()==ESP_OK && selects==1 && reboots==1);
+    assert(selects==0 && reboots==0 && covers==0);
+    assert(upload()==ESP_OK && selects==1 && reboots==1 && covers==1);
 }
 ''')
         exe = self.root / "upload"

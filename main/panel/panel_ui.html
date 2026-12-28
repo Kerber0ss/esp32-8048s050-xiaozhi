@@ -1989,7 +1989,7 @@ loadWakeWord();
 loadHa();
 loadStations();
 loadWeather();
-setInterval(() => { if (activeTab === 'device' && !document.hidden) loadStatus(); }, 5000);
+setInterval(() => { if (activeTab === 'device' && !document.hidden && !$('ota-file').disabled) loadStatus(); }, 5000);
 setInterval(() => { if (activeTab === 'radio' && !document.hidden) loadPlayback(); }, 3000);
 const eventLabels = {
   wifi_up:'Wi-Fi подключён', wifi_down:'Разрыв Wi-Fi', wake:'Слово активации',
@@ -2342,7 +2342,7 @@ install.onclick=()=>{
   const xhr=new XMLHttpRequest();
   xhr.open('POST','/api/v1/ota');
   xhr.setRequestHeader('X-Panel-Request','1');
-  xhr.timeout=210000;
+  xhr.timeout=630000;
   xhr.responseType='json';
   xhr.upload.onprogress=e=>{
     if (e.lengthComputable) bar.value=100*e.loaded/e.total;
