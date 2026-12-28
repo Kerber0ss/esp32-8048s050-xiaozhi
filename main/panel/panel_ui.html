@@ -306,6 +306,16 @@ button.btn:disabled{opacity:.5;cursor:default}
       <p class="hint" role="status" id="access-message"></p>
     </form>
   </details>
+  <details class="card panel-extra" id="firmware">
+    <summary>Обновление прошивки</summary>
+    <div class="kv"><span>Активная сборка</span><span id="ota-build">–</span></div>
+    <p>Выберите подписанный файл .ota для своего профиля. Настройки сохранятся.
+    Остановите радио и дождитесь режима ожидания. Не отключайте питание.</p>
+    <label>Пакет обновления<input type="file" id="ota-file" accept=".ota"></label>
+    <button class="btn" type="button" id="ota-install" disabled>Установить и перезагрузить</button>
+    <progress id="ota-progress" max="100" value="0" hidden></progress>
+    <p class="hint" role="status" id="ota-message"></p>
+  </details>
   <details class="card panel-extra" id="backups">
     <summary>Резервные копии</summary>
     <p>В файл попадут сохранённые настройки устройства, таймеры, слово активации, панели HA, город с координатами и район радара.</p>
@@ -702,6 +712,7 @@ async function loadStatus() {
     setConn(true, 'на связи');
     $('device-title').textContent = 'ESP32-8048S050C — ' + (s.network && s.network.ip ? s.network.ip : 'панель');
     $('st-state').textContent = stateNames[s.device.state] || s.device.state || '–';
+    $('ota-build').textContent = [s.device.slot, s.device.build_id].filter(Boolean).join(' · ') || '–';
     $('st-version').textContent = (s.device.version || '–') + (s.device.idf ? ' / IDF ' + s.device.idf : '');
     $('st-board').textContent = s.device.board_name || s.device.board || '–';
     $('st-idf').textContent = s.device.idf || '–';
@@ -2313,6 +2324,39 @@ $('backup-open').onchange=event=>{
       });
     };
   });
+};
+const otaFile=$('ota-file'), install=$('ota-install'), otaInfo=$('ota-message'), bar=$('ota-progress');
+otaFile.onchange=()=>{
+  const file=otaFile.files[0];
+  install.disabled=!file || !/\.ota$/i.test(file.name) || file.size<=224 || file.size>0x3f0000+224;
+  otaInfo.textContent=file && install.disabled?'Нужен пакет .ota для этой платы.':'';
+  bar.hidden=true;
+};
+install.onclick=()=>{
+  const file=otaFile.files[0];
+  if (!file || !confirm('Установить '+file.name+' и перезагрузить устройство?')) return;
+  install.disabled=otaFile.disabled=true;
+  bar.hidden=false;
+  bar.value=0;
+  otaInfo.textContent='Передача пакета…';
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST','/api/v1/ota');
+  xhr.setRequestHeader('X-Panel-Request','1');
+  xhr.timeout=210000;
+  xhr.responseType='json';
+  xhr.upload.onprogress=e=>{
+    if (e.lengthComputable) bar.value=100*e.loaded/e.total;
+    otaInfo.textContent=bar.value===100?'Проверка записи…':'Передано '+Math.floor(bar.value)+'%';
+  };
+  xhr.onloadend=()=>{
+    if (xhr.status===200 && xhr.response?.ok) {
+      otaInfo.textContent='Запись проверена. После перезагрузки обновите страницу и проверьте активную сборку.';
+      return;
+    }
+    otaInfo.textContent=xhr.response?.error || 'Нет подтверждения. Проверьте подключение и версию устройства.';
+    install.disabled=otaFile.disabled=false;
+  };
+  xhr.send(file);
 };
 $('backup-reload').onclick=()=>location.reload();
 }

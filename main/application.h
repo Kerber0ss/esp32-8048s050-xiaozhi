@@ -228,7 +228,7 @@ private:
     void ActivationTask();
 
     // Helper methods
-    void CheckAssetsVersion();
+    bool CheckAssetsVersion();
     void CheckNewVersion();
     void InitializeProtocol();
     void ShowActivationCode(const std::string& code, const std::string& message);

@@ -5,6 +5,36 @@
 The OTA endpoint supplies connection settings, activation information and an optional firmware URL.
 Firmware binaries are downloaded separately. This guide describes the device-facing HTTP interface.
 
+## Local Sunton panel update
+
+The first installation needs a rollback-enabled bootloader, two working app slots and firmware
+that already includes the panel updater. Keep a known-good bootable app. Use the Device tab,
+open “Обновление прошивки”, select a signed `.ota` file and confirm while idle. Keep power
+connected. Refresh after reboot and verify the running build. A successful upload only means
+the image was verified and selected for the next boot.
+
+Build one voice profile at a time with `scripts/build.py`. Immediately after a successful build,
+run `python3 scripts/panel_ota.py` in the IDF Python environment with cryptography installed.
+Keep the resulting `build/xiaozhi.ota` with its profile and locale. Never mix build directories.
+The signer expects a P-256 PEM private key at `~/.config/sunton/ota.pem` or `--key PATH`.
+Back it up securely. Only the 65-byte uncompressed public point belongs in
+`main/panel/ota_public.pub`. Independent installers can generate a P-256 key pair and replace
+that public point before building their initial firmware. Losing the private key requires a
+trusted local installation to change the public key.
+
+The browser posts the binary body to `/api/v1/ota` using the panel session and write guard.
+Use a trusted LAN and enable the panel password. Signed older builds can be installed.
+The P-256 signature covers the profile, lengths and SHA-256 digests of the partition table,
+assets and application. The device checks the installed table and assets before writing.
+A different layout or asset pack requires a separate installation. The updater leaves NVS,
+bootloader and resources intact. The signature policy applies only to this panel route.
+
+Test on a spare unit with a known-good slot. Interrupt an upload after writing starts and
+verify that the original app still boots. Separately force a trial reset before confirmation,
+then check that the previous slot and settings survive. For a successful trial, disconnect
+the network and check local confirmation after display, audio and asset initialization.
+A failure after confirmation does not trigger bootloader rollback.
+
 ## 1. Endpoints and startup
 
 | Endpoint example | Use |
@@ -302,7 +332,7 @@ When selecting an update, replace the response's `firmware` object with:
 - Numeric `firmware.force: 1`, with string version/URL, overrides comparison, including equal or older versions.
 - Binary GET must return `200` and a known nonzero Content-Length. Firmware writes the inactive
   partition, validates the image with ESP-IDF, selects it for boot and reboots on success.
-- The next successful version check marks a pending image valid. This response defines no separate
+- Local startup confirms a pending image before networking starts. This response defines no separate
   downloaded-image checksum/signature field consumed by current firmware.
 
 ## 6. Errors, retries and testing

@@ -30,12 +30,15 @@
 #endif
 
 #include <esp_app_desc.h>
+#include <esp_flash.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_ota_ops.h>
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <cJSON.h>
 #include <nvs.h>
+#include <psa/crypto.h>
 
 #include <algorithm>
 #include <cctype>
@@ -546,6 +549,117 @@ esp_err_t HandleReboot(httpd_req_t* req) {
     return result;
 }
 
+// scripts/panel_ota.py encodes integers little endian and ECDSA as raw r || s.
+struct OtaHeader {
+    char magic[8];
+    uint32_t image_size;
+    uint32_t assets_size;
+    char profile[48];
+    uint8_t table[32], assets[32], image[32];
+};
+static_assert(sizeof(OtaHeader) == 160);
+extern const uint8_t ota_public[] asm("_binary_ota_public_pub_start");
+
+bool VerifyHeader(const OtaHeader& header, const uint8_t* signature) {
+    constexpr auto algorithm = PSA_ALG_ECDSA(PSA_ALG_SHA_256);
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
+    psa_set_key_bits(&attributes, 256);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_HASH);
+    psa_set_key_algorithm(&attributes, algorithm);
+    psa_key_id_t key = 0;
+    uint8_t hash[32];
+    size_t length = 0;
+    if (psa_crypto_init() != PSA_SUCCESS ||
+        psa_hash_compute(PSA_ALG_SHA_256, reinterpret_cast<const uint8_t*>(&header), sizeof(header),
+                         hash, sizeof(hash), &length) != PSA_SUCCESS ||
+        psa_import_key(&attributes, ota_public, 65, &key) != PSA_SUCCESS)
+        return false;
+    auto result = psa_verify_hash(key, algorithm, hash, length, signature, 64);
+    psa_destroy_key(key);
+    return result == PSA_SUCCESS;
+}
+
+constexpr size_t kChunk = 4096;
+bool MatchesFlash(const esp_partition_t* part, size_t size, const uint8_t* expected,
+                  uint8_t* buffer) {
+    psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
+    if (psa_hash_setup(&op, PSA_ALG_SHA_256) != PSA_SUCCESS)
+        return false;
+    for (size_t offset = 0; offset < size;) {
+        size_t count = std::min(kChunk, size - offset);
+        auto err =
+            part ? esp_partition_read(part, offset, buffer, count)
+                 : esp_flash_read(nullptr, buffer, CONFIG_PARTITION_TABLE_OFFSET + offset, count);
+        if (err != ESP_OK || psa_hash_update(&op, buffer, count) != PSA_SUCCESS) {
+            psa_hash_abort(&op);
+            return false;
+        }
+        offset += count;
+    }
+    uint8_t digest[32];
+    size_t length = 0;
+    auto result = psa_hash_finish(&op, digest, sizeof(digest), &length);
+    psa_hash_abort(&op);
+    return result == PSA_SUCCESS && length == 32 && memcmp(digest, expected, 32) == 0;
+}
+
+esp_err_t HandleOta(httpd_req_t* req) {
+    auto target = esp_ota_get_next_update_partition(nullptr);
+    auto assets =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "assets");
+    OtaHeader header{};
+    uint8_t signature[64];
+    constexpr size_t prefix = sizeof(header) + sizeof(signature);
+    if (!target || !assets || req->content_len <= prefix ||
+        req->content_len - prefix > target->size)
+        return SendError(req, "400 Bad Request", "Неверный размер пакета OTA");
+    if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle ||
+        esp_ota_get_boot_partition() != esp_ota_get_running_partition())
+        return SendError(req, "409 Conflict", "Устройство занято или ожидает перезагрузки");
+    const auto deadline = esp_timer_get_time() + 180000000;
+    auto receive = [&](void* dst, size_t size) {
+        auto ptr = static_cast<char*>(dst);
+        while (size) {
+            if (esp_timer_get_time() > deadline)
+                return false;
+            int n = httpd_req_recv(req, ptr, size);
+            if (n <= 0)
+                return false;
+            ptr += n;
+            size -= n;
+        }
+        return true;
+    };
+    constexpr char profile[48] = BOARD_NAME;
+    if (!receive(&header, sizeof(header)) || !receive(signature, sizeof(signature)))
+        return ESP_FAIL;
+    if (memcmp(header.magic, "SUNOTA01", 8) || header.image_size != req->content_len - prefix ||
+        !header.assets_size || header.assets_size > assets->size ||
+        memcmp(header.profile, profile, sizeof(profile)) || !VerifyHeader(header, signature))
+        return SendError(req, "400 Bad Request", "Проверьте подпись и профиль пакета OTA");
+    std::unique_ptr<uint8_t[]> buffer(new (std::nothrow) uint8_t[kChunk]);
+    if (!buffer || !MatchesFlash(nullptr, 3072, header.table, buffer.get()) ||
+        !MatchesFlash(assets, header.assets_size, header.assets, buffer.get()))
+        return SendError(req, "409 Conflict", "Не удалось подтвердить разметку и ресурсы");
+    esp_ota_handle_t handle;
+    if (esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK)
+        return SendError(req, "409 Conflict", "Резервный слот недоступен");
+    for (size_t left = header.image_size; left;) {
+        size_t count = std::min(left, kChunk);
+        if (!receive(buffer.get(), count) || esp_ota_write(handle, buffer.get(), count) != ESP_OK) {
+            esp_ota_abort(handle);
+            return SendError(req, "400 Bad Request", "Запись прервана");
+        }
+        left -= count;
+    }
+    if (esp_ota_end(handle) != ESP_OK ||
+        !MatchesFlash(target, header.image_size, header.image, buffer.get()) ||
+        esp_ota_set_boot_partition(target) != ESP_OK)
+        return SendError(req, "400 Bad Request", "Ошибка проверки или выбора прошивки");
+    return HandleReboot(req);
+}
+
 // Keep the export independent of /status, which includes device and network identifiers.
 esp_err_t HandleDiagnostics(httpd_req_t* req) {
     constexpr const char* names[] = {"wifi_up",      "wifi_down",   "wake",         "listen",
@@ -608,6 +722,12 @@ esp_err_t HandleStatus(httpd_req_t* req) {
     cJSON_AddStringToObject(device, "board", BOARD_TYPE);
     cJSON_AddStringToObject(device, "board_name", BOARD_NAME);
     cJSON_AddStringToObject(device, "version", app_desc->version);
+    char build_id[13] = {};
+    esp_app_get_elf_sha256(build_id, sizeof(build_id));
+    cJSON_AddStringToObject(device, "build_id", build_id);
+    if (auto running = esp_ota_get_running_partition()) {
+        cJSON_AddStringToObject(device, "slot", running->label);
+    }
     cJSON_AddStringToObject(device, "idf", app_desc->idf_ver);
     cJSON_AddStringToObject(device, "language", Lang::CODE);
     cJSON_AddStringToObject(device, "mac", SystemInfo::GetMacAddress().c_str());
@@ -1771,6 +1891,7 @@ const HandlerEntry kHandlers[] = {
     {"/api/v1/status", HTTP_GET, HandleStatus},
     {"/api/v1/settings", HTTP_GET, HandleGetSettings},
     {"/api/v1/settings", HTTP_PUT, Guarded<HandlePutSettings>},
+    {"/api/v1/ota", HTTP_POST, Guarded<HandleOta>},
     {"/api/v1/reboot", HTTP_POST, Guarded<HandleReboot>},
     {"/api/v1/wifi/reset", HTTP_POST, Guarded<HandleResetWifi>},
     {"/api/v1/home-assistant", HTTP_GET, HandleGetHa},
@@ -1826,7 +1947,7 @@ void PanelServer::Start() {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = 80;
     config.max_uri_handlers = sizeof(kHandlers) / sizeof(kHandlers[0]);
-    config.stack_size = 8192;
+    config.stack_size = 12288;
     config.max_open_sockets = 4;
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 5;

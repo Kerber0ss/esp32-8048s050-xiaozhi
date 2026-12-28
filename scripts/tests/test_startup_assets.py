@@ -27,7 +27,7 @@ class StartupAssetsTests(unittest.TestCase):
         application = (ROOT / "main/application.cc").read_text()
         methods = "\n".join(definition(application, signature) for signature in (
             "void Application::Initialize()",
-            "void Application::CheckAssetsVersion()",
+            "bool Application::CheckAssetsVersion()",
         ))
         platform = r'''
             #include "diagnostics.h"
@@ -39,6 +39,14 @@ class StartupAssetsTests(unittest.TestCase):
             #include <functional>
             #include <string>
             #include <vector>
+            using esp_ota_img_states_t = int;
+            constexpr int ESP_OK = 0, ESP_OTA_IMG_PENDING_VERIFY = 1;
+            bool trial = false, confirmed = false, bad_assets = false;
+            int esp_ota_get_running_partition() { return 0; }
+            int esp_ota_get_state_partition(int, int* state) { *state = trial; return ESP_OK; }
+            int esp_ota_mark_app_valid_cancel_rollback() { confirmed = true; return ESP_OK; }
+            int esp_ota_mark_app_invalid_rollback_and_reboot() { throw 42; }
+            #define ESP_ERROR_CHECK(x) assert((x) == ESP_OK)
             #define TAG "HostApplication"
             #define BOARD_NAME "host-board"
             #define ESP_LOGI(...) ((void)0)
@@ -147,12 +155,13 @@ class StartupAssetsTests(unittest.TestCase):
             public:
                 static Board& GetInstance() { static Board board; return board; }
                 Display* GetDisplay() { return &display_; }
-                int GetAudioCodec() { return 0; }
+                int GetAudioCodec() { return 1; }
                 void SetPowerSaveLevel(PowerSaveLevel) {}
                 void SetNetworkEventCallback(decltype(callback_) callback) {
                     callback_ = callback;
                 }
                 void StartNetwork() {
+                    assert(confirmed == trial);
                     operations.push_back("network");
                     network_started = true;
                     callback_(NetworkEvent::Connecting, "虾哥 iPhone");
@@ -204,6 +213,7 @@ class StartupAssetsTests(unittest.TestCase):
                 bool Apply() {
                     assert(ui_ready && audio_ready);
                     operations.push_back("apply");
+                    if (bad_assets) return false;
                     font_loaded = true;
                     return true;
                 }
@@ -224,7 +234,7 @@ class StartupAssetsTests(unittest.TestCase):
                 int event_group_ = 0, clock_timer_handle_ = 0;
                 bool assets_version_checked_ = false;
                 void Initialize();
-                void CheckAssetsVersion();
+                bool CheckAssetsVersion();
                 void SetDeviceState(DeviceState) {}
                 template <class... T> void Alert(T&&...) {}
                 template <class T> void Schedule(T callback) { callback(); }
@@ -239,7 +249,14 @@ class StartupAssetsTests(unittest.TestCase):
                 valid_partition = mode != "missing-assets";
                 download_success = mode != "failed-update";
                 Application app;
-                app.Initialize();
+                bad_assets = mode == "trial-broken";
+                trial = bad_assets || mode == "trial";
+                try { app.Initialize(); }
+                catch (int code) {
+                    assert(code == 42 && bad_assets && !confirmed && !network_started);
+                    return 0;
+                }
+                assert(!bad_assets);
                 if (pending_update || !valid_partition) {
                     assert(operations == std::vector<std::string>{"network"});
                 } else {
@@ -269,6 +286,10 @@ class StartupAssetsTests(unittest.TestCase):
         )
         if compiled.returncode:
             raise AssertionError(compiled.stdout + compiled.stderr)
+
+    def test_trial_confirms_before_network_or_rolls_back_on_bad_assets(self):
+        self.run_scenario("trial")
+        self.run_scenario("trial-broken")
 
     def test_fonts_are_available_to_the_first_connection_notification_without_reloading(self):
         self.run_scenario("startup")
