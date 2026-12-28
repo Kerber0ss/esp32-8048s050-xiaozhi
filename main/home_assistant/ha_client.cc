@@ -4,6 +4,9 @@
 #include <memory>
 #include <mutex>
 
+#ifdef ESP_PLATFORM
+#include <esp_log.h>
+#endif
 #include <cJSON.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -13,6 +16,7 @@
 #include "board.h"
 #include "cjson_utils.h"
 #include "device_clock.h"
+#include "home_assistant/light_refresh.h"
 #include "home_assistant/sumy_schedule.h"
 #include "panel/panel_storage.h"
 #include "panel/panel_validation.h"
@@ -357,28 +361,22 @@ bool ReadSumy(const std::string& queue, time_t now, sumy::Schedule& schedule) {
     return schedule.Parse(data.get(), queue, now);
 }
 
-void LoadSumy(const std::string& queue, time_t now, Timeline& graph, std::vector<Entity>& result) {
+void LoadSumy(const std::string& queue, time_t now, Timeline& graph) {
     graph.notice = "Суми · " + queue + " · ";
     if (std::string(device_clock::GetTimezone()) != "Europe/Kyiv") {
         graph.notice += "выберите Europe/Kyiv";
         return;
     }
-    // The single HA worker owns this bounded cache. Never reuse another queue or day.
-    static std::string cached;
-    static time_t fetched = 0;
-    static sumy::Schedule plan;
-    if (cached != queue || fetched > now || now - fetched >= 300 || fetched < Midnight(now, 0)) {
-        sumy::Schedule fresh;
-        if (!ReadSumy(queue, now, fresh)) {
-            graph.notice += "график недоступен";
-            return;
-        }
-        cached = queue;
-        fetched = now;
-        plan = std::move(fresh);
+    sumy::Schedule plan;
+    if (!ReadSumy(queue, now, plan)) {
+        graph.notice += "график недоступен";
+        graph.plan_failed = true;
+        return;
     }
-    graph.today = plan.today.outages;
-    graph.tomorrow = plan.tomorrow.outages;
+    graph.has_plan = true;
+    graph.tomorrow_published = plan.tomorrow.published;
+    graph.today = std::move(plan.today.outages);
+    graph.tomorrow = std::move(plan.tomorrow.outages);
     graph.notice += !plan.today.published ? "нет плана на сегодня"
                     : graph.today.empty() ? "сегодня без плановых отключений"
                                           : "план на сегодня";
@@ -386,6 +384,10 @@ void LoadSumy(const std::string& queue, time_t now, Timeline& graph, std::vector
         graph.notice += " · завтра нет данных";
     else if (graph.tomorrow.empty())
         graph.notice += " · завтра без отключений";
+}
+
+// Derive upcoming transitions locally even if the cached plan is an hour old.
+void AddNextTransitions(const Timeline& graph, std::vector<Entity>& result) {
     int off = -1, on = -1;
     auto consider = [&](const std::vector<Span>& slots, int offset) {
         for (auto slot : slots) {
@@ -401,7 +403,7 @@ void LoadSumy(const std::string& queue, time_t now, Timeline& graph, std::vector
     consider(graph.tomorrow, 1440);
     if (on == 1440 && !graph.tomorrow.empty() && graph.tomorrow.front().start == 0)
         on += graph.tomorrow.front().end;
-    if (on == 2880 || (on == 1440 && !plan.tomorrow.published))
+    if (on == 2880 || (on == 1440 && !graph.tomorrow_published))
         on = -1;
     auto add = [&](const char* name, int at) {
         char text[32]{};
@@ -414,7 +416,7 @@ void LoadSumy(const std::string& queue, time_t now, Timeline& graph, std::vector
     add("Включение", on);
 }
 
-void LoadTimeline(const cJSON* config, Timeline& graph, std::vector<Entity>& result, bool grid_ok) {
+void LoadTimeline(const cJSON* config, Timeline& graph, bool grid_ok) {
     auto now = time(nullptr);
     if (now < 1735689600) {
         graph.notice = "Нет точного времени";
@@ -423,12 +425,13 @@ void LoadTimeline(const cJSON* config, Timeline& graph, std::vector<Entity>& res
     graph.minute = Minute(now);
     std::string queue = Field(config, "queue"), grid = Field(config, "grid");
     if (!queue.empty())
-        LoadSumy(queue, now, graph, result);
+        LoadSumy(queue, now, graph);
     else
         graph.notice = "Выберите очередь в веб-панели HA";
     if (grid.empty())
         return;
     if (!grid_ok) {
+        graph.history_failed = true;
         graph.notice += " · нет связи с HA";
         return;
     }
@@ -441,6 +444,7 @@ void LoadTimeline(const cJSON* config, Timeline& graph, std::vector<Entity>& res
             graph.ParseHistory(cJSON_GetArrayItem(data.get(), 0), now))
             return;
     }
+    graph.history_failed = true;
     graph.actual.clear();
     graph.notice += " · нет истории";
 }
@@ -474,7 +478,7 @@ bool Power(Panel& page, const cJSON* config, std::vector<Entity>& result, std::s
             kCards, error, true);
         if (!rows && light) {
             result.front().state = "Нет данных";
-            LoadTimeline(config, page.timeline, result, false);
+            LoadTimeline(config, page.timeline, false);
             error = page.timeline.notice;
             return true;
         }
@@ -518,7 +522,7 @@ bool Power(Panel& page, const cJSON* config, std::vector<Entity>& result, std::s
         }
     }
     if (light)
-        LoadTimeline(config, page.timeline, result, true);
+        LoadTimeline(config, page.timeline, true);
     error = page.timeline.notice;
     return true;
 }
@@ -597,6 +601,86 @@ bool Update(Panel& panelInfo, const std::string& toggle, std::vector<Entity>& re
     return true;
 }
 
+// Navigation never owns this snapshot. Only HA configuration changes invalidate it.
+struct LightSnapshot {
+    Timeline timeline;
+    std::vector<Entity> entities;
+    std::string status;
+    time_t day = 0, day_end = 0;
+};
+LightSnapshot light_cache;
+LightRefresh light_refresh;
+unsigned light_version = 0;
+
+void LightWorker(void* arg) {
+    {
+        const unsigned version = static_cast<unsigned>(reinterpret_cast<uintptr_t>(arg));
+        Panel page;
+        page.view = View::Light;
+        LightSnapshot next;
+        const auto started = time(nullptr);
+        next.day = Midnight(started, 0);
+        next.day_end = Midnight(started, 1);
+        const bool ok = panel::PanelStorage::GetInstance().GetModules().home_assistant &&
+                        Update(page, {}, next.entities, next.status);
+        auto& graph = page.timeline;
+        const bool complete =
+            ok && !graph.plan_failed && !graph.history_failed && graph.minute >= 0;
+        tm local{};
+        localtime_r(&started, &local);
+        char stamp[16]{};
+        strftime(stamp, sizeof(stamp), "%H:%M", &local);
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        if (version != light_version) {
+            light_refresh.running = false;
+        } else {
+            light_refresh.Finish(complete);
+            const bool same_day = next.day == light_cache.day;
+            if (ok && graph.minute >= 0) {
+                bool stale = false;
+                if (same_day && graph.plan_failed && light_cache.timeline.has_plan) {
+                    graph.today = std::move(light_cache.timeline.today);
+                    graph.tomorrow = std::move(light_cache.timeline.tomorrow);
+                    graph.tomorrow_published = light_cache.timeline.tomorrow_published;
+                    graph.has_plan = true;
+                    stale = true;
+                }
+                if (same_day && graph.history_failed && !light_cache.timeline.actual.empty()) {
+                    graph.actual = std::move(light_cache.timeline.actual);
+                    stale = true;
+                }
+                next.status =
+                    (stale ? std::string("Часть данных устарела · ") : std::string(stamp) + " · ") +
+                    next.status;
+                next.timeline = std::move(graph);
+                light_cache = std::move(next);
+            } else if (same_day) {
+                light_cache.status = "Данные устарели · " + next.status;
+            } else {
+                light_cache = {};
+                light_cache.status = next.status;
+            }
+#ifdef ESP_PLATFORM
+            ESP_LOGI("Svitlo", "Snapshot %s, plan=%d, history=%u",
+                     complete ? "ready" : "incomplete", light_cache.timeline.has_plan,
+                     static_cast<unsigned>(light_cache.timeline.actual.size()));
+#endif
+        }
+    }
+    vTaskDelete(nullptr);
+}
+
+void StartLightLocked(bool opening, bool force) {
+    if (!light_refresh.Begin(time(nullptr), opening, force))
+        return;
+    if (xTaskCreate(LightWorker, "ha_light", 10240,
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(light_version)), 1,
+                    nullptr) != pdPASS) {
+        light_refresh.Finish(false);
+        light_cache.status = "Недостаточно памяти";
+    }
+}
+
 struct Job {
     unsigned version;
     Panel panel;
@@ -612,6 +696,10 @@ void Worker(void* arg) {
             std::lock_guard<std::mutex> lock(cache_mutex);
             if (revision != job->version) {
                 // A save raced the request. Read the latest dashboard, never replay a toggle.
+                if (current.view == View::Light) {
+                    busy = false;
+                    break;
+                }
                 job->version = revision;
                 job->panel = current;
                 job->toggle.clear();
@@ -640,6 +728,9 @@ CJsonUniquePtr Catalog(int offset, std::string& error) {
 void Invalidate() {
     std::lock_guard<std::mutex> lock(cache_mutex);
     ++revision;
+    ++light_version;
+    light_refresh.Reset();
+    light_cache = {};
     auto view = current.view;
     current = Panel{};
     current.view = view;
@@ -647,8 +738,18 @@ void Invalidate() {
     message.clear();
 }
 
-void RefreshAsync(const std::string& toggle_id) {
+void PollLight() {
     std::lock_guard<std::mutex> lock(cache_mutex);
+    if (!busy)
+        StartLightLocked(false, false);
+}
+
+void RefreshAsync(const std::string& toggle_id, bool force) {
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    if (current.view == View::Light) {
+        StartLightLocked(true, force);
+        return;
+    }
     if (busy)
         return;
     busy = true;
@@ -692,6 +793,23 @@ std::vector<Entity> GetCachedEntities(std::string& status, Panel* page) {
     std::lock_guard<std::mutex> lock(cache_mutex);
     if (page)
         *page = current;
+    if (current.view == View::Light) {
+        const auto now = time(nullptr);
+        if (!light_cache.day || now < light_cache.day || now >= light_cache.day_end) {
+            status =
+                light_cache.day || light_cache.status.empty() ? "Загрузка…" : light_cache.status;
+            return {};
+        }
+        status = light_cache.status;
+        auto rows = light_cache.entities;
+        auto& graph = light_cache.timeline;
+        graph.minute = Minute(now);
+        if (page)
+            page->timeline = graph;
+        if (graph.has_plan)
+            AddNextTransitions(graph, rows);
+        return rows;
+    }
     status = busy && cache.empty() ? "Загрузка…" : message;
     return cache;
 }

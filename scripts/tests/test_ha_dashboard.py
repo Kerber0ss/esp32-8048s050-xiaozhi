@@ -79,8 +79,10 @@ struct Board {
 struct SystemInfo { static std::string GetUserAgent() { return "test"; } };
 inline void (*run)(void*);
 inline void* job;
+inline int launched=0;
 constexpr int pdPASS = 1;
 inline int xTaskCreate(void (*fn)(void*), const char*, int, void* arg, int, void*) {
+    ++launched;
     run = fn;
     job = arg;
     return pdPASS;
@@ -92,6 +94,7 @@ MAIN = r'''
 #include "board.h"
 #include "home_assistant/ha_client.h"
 #include "home_assistant/energy_values.h"
+#include "home_assistant/light_refresh.h"
 #include "home_assistant/sumy_schedule.h"
 namespace panel {
 PanelStorage& PanelStorage::GetInstance() { static PanelStorage store; return store; }
@@ -256,13 +259,15 @@ int main() {
     response=R"([["binary_sensor.grid","","on"]])";
     schedule=R"([{"start":"bad","end":"bad"}])";
     history="[]";
-    ha::RefreshAsync();
+    ha::RefreshAsync({},true);
     run(job);
     cards=ha::GetCachedEntities(error,&page);
     assert(cards.size()==1 && cards[0].state=="Есть" && page.timeline.today.empty());
-    assert(page.timeline.actual.empty() && error.find("недоступен")!=std::string::npos);
+    assert(error.find("недоступен")!=std::string::npos);
+    if(page.timeline.minute>0)
+        assert(!page.timeline.actual.empty() && error.find("устарела")!=std::string::npos);
     assert(page.timeline.grid_since.empty());
-    // A selected queue still works when HA is offline. Cache only the public plan.
+    // A selected queue still works when HA is offline. No stale grid status is presented as current.
     char date[20]{};
     time_t today=time(nullptr);
     tm local{};
@@ -271,7 +276,7 @@ int main() {
     schedule=std::string(R"({"data":{"date_today":")")+date+R"(","cherga_n":"3.2","no_data":false,
         "gpv_schedule":[{"start_time":"01:00","end_time":"01:30","status":1}]}})";
     statuses={401};
-    ha::RefreshAsync();
+    ha::RefreshAsync({},true);
     run(job);
     cards=ha::GetCachedEntities(error,&page);
     assert(cards.size()==3 && cards[0].state=="Нет данных");
@@ -280,14 +285,51 @@ int main() {
     count=paths.size();
     response=R"([["binary_sensor.grid","","on"]])";
     history=R"([[{"state":"on","last_changed":"2024-01-01T00:00:00Z"}]])";
-    ha::RefreshAsync();
+    ha::RefreshAsync({},true);
     run(job);
     cards=ha::GetCachedEntities(error,&page);
-    assert(paths.size()==count+2 && cards.size()==3 && cards[0].state=="Есть");
+    assert(paths.size()==count+3 && cards.size()==3 && cards[0].state=="Есть");
     assert(page.timeline.today.size()==1 && page.timeline.today[0].end==90);
     ha::SelectView(ha::View::Home);
     run(job);
     assert(ha::GetCachedEntities(error,&page).empty() && page.index==1 && page.title=="B");
+    // A round trip through Home must not clear the light snapshot or start a new fetch.
+    auto tasks=launched;
+    ha::SelectView(ha::View::Light);
+    ha::RefreshAsync();
+    ha::PollLight();
+    assert(launched==tasks);
+    cards=ha::GetCachedEntities(error,&page);
+    assert(cards.size()==3 && cards[0].state=="Есть" && page.timeline.today.size()==1);
+    // A background response belongs to Light even if Home is already visible.
+    ha::RefreshAsync({},true);
+    auto finishLight=run;
+    auto lightJob=job;
+    ha::SelectView(ha::View::Home);
+    run(job);
+    response=R"([["binary_sensor.grid","","off"]])";
+    finishLight(lightJob);
+    assert(ha::GetCachedEntities(error,&page).empty() && page.view==ha::View::Home);
+    tasks=launched;
+    ha::SelectView(ha::View::Light);
+    cards=ha::GetCachedEntities(error,&page);
+    assert(tasks==launched && cards.size()==3 && cards[0].state=="Нет");
+    // Keep serving while a refresh is running. Drop a response after a settings change.
+    ha::RefreshAsync({},true);
+    ha::RefreshAsync({},true);
+    assert(launched==tasks+1 && ha::GetCachedEntities(error).size()==3);
+    response=R"([["binary_sensor.grid","","on"]])";
+    schedule="{}";
+    run(job);
+    assert(ha::GetCachedEntities(error,&page).size()==3);
+    assert(page.timeline.today.size()==1 && error.find("устарела")!=std::string::npos);
+    ha::RefreshAsync({},true);
+    ha::Invalidate();
+    response=R"([["binary_sensor.grid","","off"]])";
+    run(job);
+    assert(ha::GetCachedEntities(error,&page).empty() && page.timeline.today.empty());
+    ha::SelectView(ha::View::Home);
+    run(job);
     ha::SelectView(ha::View::Energy);
     ha::SelectView(ha::View::Home);
     response=R"([["binary_sensor.grid","","on"],["sensor.soc","%","70"]])";
@@ -296,6 +338,28 @@ int main() {
     setenv("TZ","EET-2EEST,M3.5.0/3,M10.5.0/4",1);
     tzset();
     auto now=ha::Instant("2026-12-27T07:00:00+02:00");
+    ha::LightRefresh polling;
+    assert(!polling.Begin(0,false,false));
+    assert(!polling.Begin(now,false,false));
+    assert(!polling.Begin(now+14,false,false));
+    assert(polling.Begin(now+15,false,false));
+    assert(!polling.Begin(now+20,true,true));
+    polling.Finish(true);
+    assert(!polling.Begin(now+3614,true,false));
+    assert(polling.Begin(now+3615,false,false));
+    polling.Finish(false);
+    assert(!polling.Begin(now+3674,false,false));
+    assert(polling.Begin(now+3675,false,false));
+    polling.Finish(true);
+    assert(polling.Begin(now+3680,true,true));
+    polling.Finish(true);
+    auto midnight=ha::Midnight(now,1);
+    assert(polling.Begin(midnight-10,false,false));
+    polling.Finish(true);
+    assert(polling.Begin(midnight,false,false));
+    polling.Finish(true);
+    assert(!polling.Begin(now,false,false));
+    assert(polling.Begin(now+15,false,false));
     assert(now==ha::Instant("2026-12-27T05:00:00.123456Z") && now>0);
     assert(!ha::Instant("2026-02-30T00:00:00Z"));
     ha::Timeline graph;

@@ -474,12 +474,15 @@ esp_err_t HandlePutSettings(httpd_req_t* req) {
     }
     if (modules_changed) {
         ModuleFlags flags = PanelStorage::GetInstance().GetModules();
+        bool previous_ha = flags.home_assistant;
         flags.radio = radio_enabled.value_or(flags.radio);
         flags.weather = weather_enabled.value_or(flags.weather);
         flags.home_assistant = ha_enabled.value_or(flags.home_assistant);
         if (!PanelStorage::GetInstance().SaveModules(flags, &error)) {
             return SendError(req, "500 Internal Server Error", error);
         }
+        if (flags.home_assistant != previous_ha)
+            ha::Invalidate();
         if (!flags.radio && !radio::RadioPlayer::GetInstance().GetMusicStatus().local) {
             radio::RadioPlayer::GetInstance().Stop();
         }
@@ -488,12 +491,15 @@ esp_err_t HandlePutSettings(httpd_req_t* req) {
     // Apply the timezone first: a persisting failure must not leave volume,
     // brightness or theme changed while the request answers 500.
     if (timezone) {
+        const bool changed = *timezone != device_clock::GetTimezone();
         const auto err = device_clock::SetTimezone(timezone->c_str());
         if (err != ESP_OK) {
             return SendError(
                 req, "500 Internal Server Error",
                 std::string("не удалось сохранить часовой пояс: ") + esp_err_to_name(err));
         }
+        if (changed)
+            ha::Invalidate();
     }
     if (volume) {
         codec->SetOutputVolume(*volume);

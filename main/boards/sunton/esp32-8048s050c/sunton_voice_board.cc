@@ -1663,7 +1663,7 @@ private:
     }
     static void OnHaRefresh(lv_event_t* event) {
         (void)event;
-        ha::RefreshAsync();
+        ha::RefreshAsync({}, true);
     }
 
     static void OnHaEntityClicked(lv_event_t* event) {
@@ -3230,6 +3230,8 @@ private:
                 ha::RefreshAsync();
             }
         }
+        if (flags.home_assistant && device_clock::IsTimeSet())
+            ha::PollLight();
         if (page_index_ == 4)
             RefreshRadarLocked();
         else

@@ -31,7 +31,8 @@ struct Entity {
 bool ValidateDashboard(const cJSON* cards, std::string& error);
 CJsonUniquePtr Catalog(int offset, std::string& error);
 void Invalidate();
-void RefreshAsync(const std::string& toggle_id = {});
+void RefreshAsync(const std::string& toggle_id = {}, bool force = false);
+void PollLight();
 void ChangePanel(int delta);
 std::vector<Entity> GetCachedEntities(std::string& status, Panel* page = nullptr);
 }  // namespace ha

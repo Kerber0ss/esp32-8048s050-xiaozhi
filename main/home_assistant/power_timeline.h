@@ -72,6 +72,8 @@ struct Timeline {
     std::vector<Span> today, tomorrow, actual;
     std::string notice, grid_since;
     int minute = -1;
+    bool has_plan = false, tomorrow_published = false;
+    bool plan_failed = false, history_failed = false;
 
     bool ParseHistory(const cJSON* rows, time_t now) {
         if (!cJSON_IsArray(rows) || cJSON_GetArraySize(rows) > 96)
