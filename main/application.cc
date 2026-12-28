@@ -23,6 +23,7 @@
 
 #include <driver/gpio.h>
 #include <esp_log.h>
+#include <esp_ota_ops.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
 #include <wifi_manager.h>
@@ -127,10 +128,11 @@ void Application::Initialize() {
 
     // Load local fonts, images and speech models before starting the network. A pending
     // update must finish first: these resources can reference the partition being rewritten.
+    bool assets_ready = false;
     {
         Settings settings("assets", false);
         if (settings.GetString("download_url").empty()) {
-            CheckAssetsVersion();
+            assets_ready = CheckAssetsVersion();
         }
     }
 
@@ -283,6 +285,16 @@ void Application::Initialize() {
                 break;
         }
     });
+
+    // Confirm a trial boot locally, before activation can replace shared assets.
+    esp_ota_img_states_t state;
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY) {
+        if (!display || !codec || !assets_ready ||
+            esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) {
+            ESP_ERROR_CHECK(esp_ota_mark_app_invalid_rollback_and_reboot());
+        }
+    }
 
     // Start network asynchronously
     board.StartNetwork();
@@ -550,7 +562,6 @@ void Application::ActivationTask() {
         // The OTA endpoint is only needed to obtain server configuration and
         // activation; skip its slow, unreliable version check on normal boots.
         ESP_LOGI(TAG, "Cached server config found; skipping firmware version check");
-        ota_->MarkCurrentVersionValid();
     } else {
         // Check for new firmware version and fetch server configuration
         CheckNewVersion();
@@ -570,10 +581,10 @@ void Application::ActivationTask() {
     }
 }
 
-void Application::CheckAssetsVersion() {
+bool Application::CheckAssetsVersion() {
     // Only allow CheckAssetsVersion to be called once
     if (assets_version_checked_) {
-        return;
+        return false;
     }
     assets_version_checked_ = true;
 
@@ -583,7 +594,7 @@ void Application::CheckAssetsVersion() {
 
     if (!assets.partition_valid()) {
         ESP_LOGW(TAG, "Assets partition is disabled for board %s", BOARD_NAME);
-        return;
+        return false;
     }
 
     Settings settings("assets", true);
@@ -620,12 +631,12 @@ void Application::CheckAssetsVersion() {
                   Lang::Sounds::OGG_EXCLAMATION);
             vTaskDelay(pdMS_TO_TICKS(2000));
             SetDeviceState(kDeviceStateActivating);
-            return;
+            return false;
         }
     }
 
     // Apply assets
-    assets.Apply();
+    const bool applied = assets.Apply();
     display->SetChatMessage("system", "");
     // "robot_2" is declared only by a board shipping its own pack: esp-vocat maps it to
     // neutral.eaf, and the rgb-matrix display special-cases the string. None of the shared
@@ -635,6 +646,7 @@ void Application::CheckAssetsVersion() {
     if (!display->SetEmotion("robot_2")) {
         display->SetEmotion("neutral");
     }
+    return applied;
 }
 
 void Application::CheckNewVersion() {
@@ -701,8 +713,6 @@ void Application::CheckNewVersion() {
 #endif
         }
 
-        // No new version, mark the current version as valid
-        ota_->MarkCurrentVersionValid();
         if (!ota_->HasActivationCode() && !ota_->HasActivationChallenge()) {
             // Exit the loop if done checking new version
             display->HidePairingScreen();

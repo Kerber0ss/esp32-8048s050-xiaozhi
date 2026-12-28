@@ -390,6 +390,39 @@ public:
         }
     }
 
+    void SetFirmwareUpdateMode(bool active) override {
+        // RGB scanout and SPI flash share bandwidth. Leave more time to refill
+        // each bounce buffer and keep the animated dashboard off the screen.
+        esp_lcd_rgb_panel_set_pclk(panel_, active ? 12000000 : kPclkHz);
+        {
+            DisplayLockGuard lock(this);
+            if (!lock)
+                return;
+            if (active && !update_cover_) {
+                update_cover_ = lv_obj_create(lv_layer_top());
+                lv_obj_remove_style_all(update_cover_);
+                lv_obj_set_size(update_cover_, LV_PCT(100), LV_PCT(100));
+                lv_obj_set_style_bg_color(update_cover_, lv_color_hex(kBgHex), 0);
+                lv_obj_set_style_bg_opa(update_cover_, LV_OPA_COVER, 0);
+                lv_obj_remove_flag(update_cover_, LV_OBJ_FLAG_SCROLLABLE);
+                auto* title =
+                    MakeLabel(update_cover_, "Обновление прошивки", BodyFont(), kAccentHex);
+                lv_obj_align(title, LV_ALIGN_CENTER, 0, -22);
+                auto* hint = MakeLabel(update_cover_, "Не отключайте питание", BodyFont());
+                lv_obj_align(hint, LV_ALIGN_CENTER, 0, 22);
+            } else if (!active && update_cover_) {
+                lv_obj_delete(update_cover_);
+                update_cover_ = nullptr;
+            }
+        }
+        lvgl_port_task_wake(LVGL_PORT_EVENT_DISPLAY, nullptr);
+        if (active) {
+            // Let the LVGL task present the cover and RGB apply PCLK at VSYNC.
+            // Allow the 50 ms LVGL tick and a frame at the slower clock (~35 ms).
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+    }
+
     void SetupUI() override {
         // Mirror the base-class guard: a duplicate call must not stack a
         // second avatar and timer on top of the first one.
@@ -616,6 +649,7 @@ private:
     bool emotion_async_scheduled_ = false;
     bool reply_emotion_set_ = false;
     uint32_t local_hold_until_ = 0;
+    lv_obj_t* update_cover_ = nullptr;
     lv_timer_t* avatar_timer_ = nullptr;
     bool avatar_active_ = false;
     // Owned by LVGL callbacks.
