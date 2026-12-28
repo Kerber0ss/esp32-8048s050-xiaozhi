@@ -64,7 +64,7 @@ public:
     WeatherConfig GetWeather();
     bool SaveWeather(const std::optional<std::string>& source,
                      const std::optional<std::string>& city, const std::optional<std::string>& key,
-                     std::string* error);
+                     std::string* error, const WeatherConfig* location = nullptr);
     // Stores the geocoded city used by the weather module; the name shown in
     // the panel stays "city", the coordinates drive the forecast request.
     bool SaveWeatherLocation(double latitude, double longitude, const std::string& city,

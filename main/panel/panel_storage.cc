@@ -303,7 +303,8 @@ WeatherConfig PanelStorage::GetWeather() {
 
 bool PanelStorage::SaveWeather(const std::optional<std::string>& source,
                                const std::optional<std::string>& city,
-                               const std::optional<std::string>& key, std::string* error) {
+                               const std::optional<std::string>& key, std::string* error,
+                               const WeatherConfig* location) {
     if (source.has_value() && !IsKnownWeatherSource(*source)) {
         if (error != nullptr) {
             *error = "неизвестный источник погоды";
@@ -332,6 +333,14 @@ bool PanelStorage::SaveWeather(const std::optional<std::string>& source,
         }
     }
 
+    if (location && location->has_location &&
+        (trimmed_city.empty() || !(location->latitude >= -90 && location->latitude <= 90) ||
+         !(location->longitude >= -180 && location->longitude <= 180) ||
+         !IsValidText(location->country, 64, true, error))) {
+        if (error)
+            *error = "Проверьте город и координаты";
+        return false;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     nvs_handle_t handle = 0;
     esp_err_t err = nvs_open(kNamespaceWeather, NVS_READWRITE, &handle);
@@ -352,6 +361,19 @@ bool PanelStorage::SaveWeather(const std::optional<std::string>& source,
             ok = SetString(handle, "city", trimmed_city, error);
         }
     }
+    if (ok && location) {
+        if (location->has_location) {
+            char lat[16], lon[16];
+            snprintf(lat, sizeof(lat), "%.5f", location->latitude);
+            snprintf(lon, sizeof(lon), "%.5f", location->longitude);
+            ok = (location->country.empty()
+                      ? EraseKey(handle, "country")
+                      : SetString(handle, "country", location->country, error)) &&
+                 SetString(handle, "lat", lat, error) && SetString(handle, "lon", lon, error);
+        } else {
+            ok = EraseKey(handle, "country") && EraseKey(handle, "lat") && EraseKey(handle, "lon");
+        }
+    }
     if (ok && key.has_value()) {
         if (key->empty()) {
             ok = EraseKey(handle, "key");
@@ -368,53 +390,12 @@ bool PanelStorage::SaveWeather(const std::optional<std::string>& source,
 
 bool PanelStorage::SaveWeatherLocation(double latitude, double longitude, const std::string& city,
                                        const std::string& country, std::string* error) {
-    if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
-        if (error != nullptr) {
-            *error = "некорректные координаты";
-        }
-        return false;
-    }
-    if (!IsValidText(city, 64, false, error)) {
-        if (error != nullptr) {
-            *error = "город: " + *error;
-        }
-        return false;
-    }
-    if (!country.empty() && !IsValidText(country, 64, true, error)) {
-        if (error != nullptr) {
-            *error = "страна: " + *error;
-        }
-        return false;
-    }
-    char latitude_text[16];
-    char longitude_text[16];
-    snprintf(latitude_text, sizeof(latitude_text), "%.5f", latitude);
-    snprintf(longitude_text, sizeof(longitude_text), "%.5f", longitude);
-
-    std::lock_guard<std::mutex> lock(mutex_);
-    nvs_handle_t handle = 0;
-    if (nvs_open(kNamespaceWeather, NVS_READWRITE, &handle) != ESP_OK) {
-        if (error != nullptr) {
-            *error = "не удалось открыть настройки погоды";
-        }
-        return false;
-    }
-    bool ok = SetString(handle, "city", city, error);
-    if (ok) {
-        ok = country.empty() ? EraseKey(handle, "country")
-                             : SetString(handle, "country", country, error);
-    }
-    if (ok) {
-        ok = SetString(handle, "lat", latitude_text, error);
-    }
-    if (ok) {
-        ok = SetString(handle, "lon", longitude_text, error);
-    }
-    if (ok) {
-        ok = Commit(handle, error);
-    }
-    nvs_close(handle);
-    return ok;
+    WeatherConfig location;
+    location.has_location = true;
+    location.latitude = latitude;
+    location.longitude = longitude;
+    location.country = country;
+    return SaveWeather(std::nullopt, city, std::nullopt, error, &location);
 }
 
 bool PanelStorage::SetWeatherStatus(const std::string& status, int64_t updated_at) {

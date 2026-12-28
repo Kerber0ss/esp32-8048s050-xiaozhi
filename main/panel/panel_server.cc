@@ -1170,6 +1170,10 @@ cJSON* BuildWeatherJson() {
     cJSON_AddStringToObject(root, "country", config.country.c_str());
     cJSON_AddBoolToObject(root, "has_key", config.has_key);
     cJSON_AddBoolToObject(root, "has_location", config.has_location);
+    if (config.has_location) {
+        cJSON_AddNumberToObject(root, "latitude", config.latitude);
+        cJSON_AddNumberToObject(root, "longitude", config.longitude);
+    }
     cJSON_AddStringToObject(root, "status", config.status.c_str());
     cJSON_AddNumberToObject(root, "updated_at", static_cast<double>(config.updated_at));
     const weather::Report report = weather::GetReport();
@@ -1291,7 +1295,24 @@ esp_err_t HandlePutWeather(httpd_req_t* req) {
     if (!source && !city && !key) {
         return SendError(req, "400 Bad Request", "нет полей source, city или key");
     }
-    if (!PanelStorage::GetInstance().SaveWeather(source, city, key, &error)) {
+    WeatherConfig location;
+    auto* place = cJSON_GetObjectItemCaseSensitive(body.get(), "location");
+    if (place && !city)
+        return SendError(req, "400 Bad Request", "Укажите город");
+    if (place && !cJSON_IsNull(place)) {
+        auto* lat = cJSON_GetObjectItemCaseSensitive(place, "latitude");
+        auto* lon = cJSON_GetObjectItemCaseSensitive(place, "longitude");
+        auto* country = cJSON_GetObjectItemCaseSensitive(place, "country");
+        if (!cJSON_IsObject(place) || cJSON_GetArraySize(place) != 3 || !cJSON_IsNumber(lat) ||
+            !cJSON_IsNumber(lon) || !cJSON_IsString(country))
+            return SendError(req, "400 Bad Request", "Проверьте координаты города");
+        location.has_location = true;
+        location.latitude = lat->valuedouble;
+        location.longitude = lon->valuedouble;
+        location.country = country->valuestring;
+    }
+    if (!PanelStorage::GetInstance().SaveWeather(source, city, key, &error,
+                                                 place ? &location : nullptr)) {
         return SendError(req, "400 Bad Request", error);
     }
     CJsonUniquePtr root(BuildWeatherJson());

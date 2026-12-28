@@ -135,6 +135,7 @@ button.btn:disabled{opacity:.5;cursor:default}
   <button data-tab="radar">Радар</button>
   <button data-tab="weather">Погода</button>
   <button data-tab="diagnostics">Диагностика</button>
+  <button data-tab="backup">Копии</button>
 </nav>
 <main>
 <section id="tab-device" class="tab active">
@@ -414,6 +415,25 @@ button.btn:disabled{opacity:.5;cursor:default}
     <p>Последние 64 события с отметками времени от запуска. При перезагрузке журнал очищается.</p>
     <button id="diag-save" disabled>Скачать обезличенный JSON</button>
     <div id="diag-events"></div>
+  </div>
+</section>
+<section id="tab-backup" class="tab">
+  <div class="card">
+    <h2>Резервная копия</h2>
+    <p>В файл попадут сохранённые настройки устройства, таймеры, слово активации, панели HA, город с координатами и район радара.</p>
+    <p class="hint">Wi-Fi, адрес и токен HA, ключ погоды не переносятся. Храните файл в надёжном месте.</p>
+    <fieldset id="backup-controls" style="border:0;padding:0;min-width:0">
+      <label style="flex-direction:row"><input type="checkbox" id="backup-radio">Включить станции с публичными ссылками</label>
+      <p class="hint">Включайте радио, только если в путях потоков нет личных ключей. Список с параметрами URL будет пропущен целиком.</p>
+      <button id="backup-save" class="btn">Скачать JSON</button>
+      <h2>Восстановление</h2>
+      <p>Открывайте только свои копии. Сначала сравните настройки, затем подтвердите замену. До завершения не отключайте питание.</p>
+      <input id="backup-open" type="file" accept=".json,application/json" style="max-width:100%">
+      <p id="backup-status" role="status"></p>
+      <div id="backup-preview"></div>
+      <button id="backup-apply" class="btn" hidden>Восстановить выбранное</button>
+      <button id="backup-reload" class="btn secondary" hidden>Обновить страницу</button>
+    </fieldset>
   </div>
 </section>
 </main>
@@ -1869,6 +1889,277 @@ async function loadDiagnostics() {
   } finally { diagnosticBusy = false; }
 }
 setInterval(()=>{ if (activeTab === 'diagnostics' && !document.hidden) loadDiagnostics(); },5000);
+// Settings backup v1. Never serialize /status, credentials or entire API responses.
+const backupSections = {
+  dashboard: ['Дом, Энергия и Світло','home-assistant/dashboard'],
+  radio: ['Радиостанции','radio/export'],
+  weather: ['Погода','weather'],
+  radar: ['Район радара','radar'],
+  timers: ['Таймеры экрана','screen-timers'],
+  wake: ['Слово активации','wake-word'],
+  device: ['Устройство и модули','settings']
+};
+const backupKeys = Object.keys(backupSections);
+const backupBoard = 'sunton-esp32-8048s050c';
+const encoded = s => new TextEncoder().encode(s);
+const sameConfig = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+function backupCheck(ok, message='Некорректные данные в копии') {
+  if (!ok) throw new Error(message);
+}
+// CRC detects accidental edits only. Import files from trusted sources.
+function backupCRC(data) {
+  let crc = -1;
+  for (const byte of encoded(JSON.stringify(data))) {
+    crc ^= byte;
+    for (let i=0;i<8;i++) crc = (crc>>>1) ^ ((crc&1) ? 0xedb88320 : 0);
+  }
+  return ((crc^-1)>>>0).toString(16).padStart(8,'0');
+}
+function backupFields(obj, names) {
+  backupCheck(obj && typeof obj==='object' && !Array.isArray(obj) &&
+    Object.keys(obj).length===names.length && names.every(k=>Object.hasOwn(obj,k)));
+}
+function backupText(s,max,empty=false) {
+  return typeof s==='string' && (empty || s.trim().length>0) &&
+    !/[\x00-\x1f\x7f]/.test(s) && encoded(s).length<=max;
+}
+const backupInt = (v,min,max)=>Number.isInteger(v) && v>=min && v<=max;
+function publicStream(url) {
+  if (!backupText(url,512) || /[?#@\\\s]/.test(url)) return false;
+  try {
+    const u = new URL(url);
+    return ['http:','https:'].includes(u.protocol) && !u.username && !u.password;
+  } catch { return false; }
+}
+function checkDashboard(layout) {
+  const legacy = Array.isArray(layout);
+  const entity = id=>backupText(id,255) && /^[a-z0-9_]+\.[a-z0-9_]+$/.test(id);
+  if (!legacy) {
+    backupFields(layout, 'energy' in layout ? ['pages','energy'] : ['pages']);
+    if ('energy' in layout) {
+      const e = layout.energy;
+      backupCheck(e && typeof e==='object' && !Array.isArray(e));
+      for (const [k,v] of Object.entries(e)) {
+        backupCheck(k==='queue' ? typeof v==='string' && /^[1-6]\.[12]$/.test(v) :
+          Object.hasOwn(powerLabels,k) && entity(v) &&
+          (v.startsWith('binary_sensor.') || (k!=='grid' && v.startsWith('sensor.'))));
+      }
+    }
+  }
+  const pages = legacy ? [{title:'Дом',cards:layout}] : layout.pages;
+  backupCheck(Array.isArray(pages) && backupInt(pages.length,1,8) && encoded(JSON.stringify(layout)).length<=3500);
+  for (const page of pages) {
+    backupFields(page,['title','cards']);
+    backupCheck(backupText(page.title,48) && Array.isArray(page.cards) && page.cards.length<=20);
+    const ids = new Set(), cells = new Set();
+    page.cards.forEach((card,i)=>{
+      const fields = ['id','name'];
+      if ('icon' in card) {
+        fields.push('icon');
+        backupCheck(backupInt(card.icon,1,haIcons.length-1));
+      }
+      if (!legacy || 'box' in card) fields.push('box');
+      backupFields(card,fields);
+      backupCheck(entity(card.id) && !ids.has(card.id) && backupText(card.name,96,true));
+      ids.add(card.id);
+      const box = 'box' in card ? card.box : [0,i,4,1];
+      backupCheck(Array.isArray(box) && box.length===4 && box.every(Number.isInteger));
+      const [x,y,w,h]=box;
+      backupCheck(x>=0 && y>=0 && w>=1 && h>=1 && h<=5 && x+w<=4 && y+h<=(legacy?20:5));
+      for(let j=y;j<y+h;j++) for(let k=x;k<x+w;k++) {
+        backupCheck(!cells.has(j*4+k));
+        cells.add(j*4+k);
+      }
+    });
+  }
+}
+function checkBackup(data) {
+  backupFields(data,backupKeys);
+  const {device:d,timers:t,wake:w,radio:r,weather:f,radar:a}=data;
+  backupFields(d,['volume','brightness','theme','timezone','radio_enabled','weather_enabled','ha_enabled']);
+  backupCheck(backupInt(d.volume,0,100) && backupInt(d.brightness,1,100) &&
+    ['light','dark'].includes(d.theme) && ['UTC','Europe/Kyiv'].includes(d.timezone));
+  backupFields(t,['dark_enabled','start','end','idle_enabled','delay','minutes','brightness']);
+  backupCheck([d.radio_enabled,d.weather_enabled,d.ha_enabled,t.dark_enabled,t.idle_enabled,t.minutes]
+    .every(v=>typeof v==='boolean'));
+  backupCheck(backupInt(t.start,0,1439) && backupInt(t.end,0,1439) && t.start!==t.end &&
+    backupInt(t.delay,1,t.minutes?1440:65535) && backupInt(t.brightness,1,100));
+  if (w!==null) {
+    backupFields(w,['model','enabled','threshold']);
+    backupCheck(backupText(w.model,96) && typeof w.enabled==='boolean' &&
+      (w.threshold===null || (Number.isFinite(w.threshold) && w.threshold>=0.4 && w.threshold<=0.9999)));
+  }
+  backupFields(f,['source','city','location']);
+  backupCheck(['open-meteo','met-no','yandex'].includes(f.source) && backupText(f.city,64,true));
+  if (f.location!==null) {
+    backupFields(f.location,['country','latitude','longitude']);
+    const {country,latitude,longitude}=f.location;
+    backupCheck(f.city.trim() && backupText(country,64,true) && Number.isFinite(latitude) &&
+      Math.abs(latitude)<=90 && Number.isFinite(longitude) && Math.abs(longitude)<=180);
+  }
+  backupFields(a,['district']);
+  backupCheck(backupText(a.district,256,true));
+  if (r!==null) {
+    const ids=new Set();
+    backupCheck(Array.isArray(r) && r.length<=32 && encoded(JSON.stringify(r)).length<=3500);
+    for(const s of r) {
+      backupFields(s,['id','name','url','favorite']);
+      backupCheck(backupText(s.id,16) && /^[a-f0-9]+$/.test(s.id) && !ids.has(s.id) &&
+        backupText(s.name,64) && typeof s.favorite==='boolean' && publicStream(s.url));
+      ids.add(s.id);
+    }
+  }
+  checkDashboard(data.dashboard);
+}
+function encodeBackup(data) {
+  checkBackup(data);
+  return JSON.stringify({board:backupBoard,version:1,crc32:backupCRC(data),data});
+}
+function decodeBackup(text) {
+  backupCheck(encoded(text).length<=32768,'Файл больше 32 КиБ');
+  let file;
+  try { file=JSON.parse(text); } catch { throw new Error('Файл JSON повреждён'); }
+  backupFields(file,['board','version','crc32','data']);
+  backupCheck(file.board===backupBoard,'Копия от другой платы');
+  backupCheck(file.version===1,'Несовместимая версия резервной копии');
+  checkBackup(file.data);
+  backupCheck(file.crc32===backupCRC(file.data),'Контрольная сумма не совпала');
+  return file.data;
+}
+async function backupRead(key,context={}) {
+  const v=await api('GET','/api/v1/'+backupSections[key][1]);
+  switch(key) {
+    case 'device': return {volume:v.audio.volume,brightness:v.screen.brightness,theme:v.screen.theme,
+      timezone:v.clock.timezone,radio_enabled:v.modules.radio,weather_enabled:v.modules.weather,ha_enabled:v.modules.home_assistant};
+    case 'wake':
+      context.models=v.available.map(m=>m.model);
+      return v.supported && v.model ? {model:v.model,enabled:v.enabled,threshold:v.threshold} : null;
+    case 'radio': return v.stations.every(s=>publicStream(s.url)) ?
+      v.stations.map(({id,name,url,favorite})=>({id,name,url,favorite})) : null;
+    case 'weather': return {source:v.source,city:v.city,location:v.has_location ?
+      {country:v.country,latitude:v.latitude,longitude:v.longitude} : null};
+    case 'radar':
+      context.districts=v.areas.filter(([id,,parent])=>id!==parent || !v.areas.some(([child,,group])=>group===id && child!==id)).map(row=>row[0]);
+      return {district:v.district};
+    case 'timers': case 'dashboard': return v;
+  }
+}
+async function backupSnapshot(includeRadio=true) {
+  const data={}, context={};
+  for (const key of backupKeys)
+    data[key]=key==='radio' && !includeRadio ? null : await backupRead(key,context);
+  checkBackup(data);
+  return {data,context};
+}
+async function backupWrite(key,value) {
+  if (key==='radio') await api('POST','/api/v1/radio/import',{stations:value});
+  else await api('PUT','/api/v1/'+backupSections[key][1],value);
+  backupCheck(sameConfig(await backupRead(key),value),'Не удалось подтвердить запись');
+}
+async function restoreBackup(keys,before,next) {
+  const attempted=[];
+  try {
+    for (const key of keys) {
+      backupCheck(sameConfig(await backupRead(key),before[key]),'Настройки изменились. Откройте копию заново');
+      attempted.push(key);
+      await backupWrite(key,next[key]);
+    }
+  } catch (error) {
+    const failed=[];
+    for (const key of attempted.reverse()) {
+      try {
+        if (!sameConfig(await backupRead(key),before[key])) await backupWrite(key,before[key]);
+      } catch { failed.push(backupSections[key][0]); }
+    }
+    throw new Error(error.message+(failed.length?' · Не подтверждён откат — '+failed.join(', '):
+      attempted.length?' · Прежние значения проверены':''));
+  }
+}
+// End backup model
+const backupStatus=$('backup-status'), backupPreview=$('backup-preview');
+function backupReset() {
+  backupPreview.replaceChildren();
+  $('backup-apply').hidden=true;
+  $('backup-apply').onclick=null;
+}
+async function backupRun(task) {
+  $('backup-controls').disabled=true;
+  backupStatus.textContent='Читаю настройки…';
+  try { await task(); }
+  catch(e) { backupReset(); backupStatus.textContent=e.message; }
+  finally { $('backup-controls').disabled=false; }
+}
+$('backup-save').onclick=()=>backupRun(async()=>{
+  backupReset();
+  const include=$('backup-radio').checked;
+  const {data}=await backupSnapshot(include);
+  const a=document.createElement('a');
+  a.download='sunton-settings-'+new Date().toISOString().slice(0,10)+'.json';
+  a.href=URL.createObjectURL(new Blob([encodeBackup(data)],{type:'application/json'}));
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  backupStatus.textContent='Копия подготовлена.'+(data.radio===null ?
+    (include?' Радио исключено из-за URL с параметрами или учётными данными.':' Без радио.'):'');
+});
+$('backup-open').onchange=event=>{
+  const file=event.target.files[0];
+  event.target.value='';
+  backupReset();
+  if (!file) return;
+  backupRun(async()=>{
+    backupCheck(file.size<=32768,'Файл больше 32 КиБ');
+    const next=decodeBackup(await file.text());
+    const {data:before,context}=await backupSnapshot(next.radio!==null);
+    const choices=[];
+    for (const key of backupKeys) {
+      if (next[key]===null || sameConfig(before[key],next[key])) continue;
+      const row=document.createElement('div'), label=document.createElement('label');
+      const box=document.createElement('input');
+      box.type='checkbox';
+      let reason='';
+      if(key==='radio' && before.radio===null) reason='В текущем списке есть защищённые ссылки';
+      if(key==='wake' && (!before.wake || !context.models.includes(next.wake.model))) reason='Модель недоступна';
+      if(key==='radar' && next.radar.district && !context.districts.includes(next.radar.district)) reason='Район недоступен';
+      if(key==='dashboard' && !before.device.ha_enabled) reason='Сначала включите модуль HA';
+      box.disabled=!!reason;
+      label.style.flexDirection='row';
+      label.append(box,backupSections[key][0]+(reason?' · '+reason:''));
+      row.append(label);
+      const detail=document.createElement('details'), summary=document.createElement('summary');
+      summary.textContent='Сравнить значения';
+      detail.append(summary);
+      for(const [name,value] of [['Сейчас',before[key]],['В копии',next[key]]]) {
+        const pre=document.createElement('pre');
+        pre.textContent=name+'\n'+JSON.stringify(value,null,2);
+        pre.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';
+        detail.append(pre);
+      }
+      row.append(detail);
+      backupPreview.append(row);
+      if(!reason) choices.push({box,key});
+    }
+    const selected=()=>choices.filter(c=>c.box.checked).map(c=>c.key);
+    const apply=$('backup-apply');
+    apply.disabled=true;
+    apply.hidden=!choices.length;
+    backupPreview.onchange=()=>{ apply.disabled=!selected().length; };
+    backupStatus.textContent=choices.length?'Выберите разделы для замены. Остальные настройки сохранятся.':
+      backupPreview.childElementCount?'Нет доступных разделов для восстановления.':'Все настройки из файла уже совпадают.';
+    apply.onclick=()=>{
+      const keys=selected();
+      if (!keys.length || !confirm('Заменить настройки?\n'+keys.map(k=>backupSections[k][0]).join('\n'))) return;
+      backupRun(async()=>{
+        backupStatus.textContent='Восстановление… Не закрывайте страницу.';
+        await restoreBackup(keys,before,next);
+        backupReset();
+        backupStatus.textContent='Запись проверена. Обновите страницу.'+
+          (keys.includes('wake')?' Для применения слова активации перезагрузите плату.':'');
+        $('backup-reload').hidden=false;
+      });
+    };
+  });
+};
+$('backup-reload').onclick=()=>location.reload();
 </script>
 </body>
 </html>
