@@ -160,6 +160,11 @@ config SUNTON_VOICE
     depends on BOARD_TYPE_SUNTON_ESP32_8048S050C
     default n
 
+config SUNTON_EXPERIMENTAL_AEC
+    bool "Enable experimental playback reference on Sunton"
+    depends on SUNTON_VOICE && USE_AUDIO_PROCESSOR
+    default n
+
 choice DISPLAY_STYLE
     prompt "Select display style"
     default USE_DEFAULT_MESSAGE_STYLE

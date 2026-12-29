@@ -7,7 +7,12 @@
 
 #include "audio_codec.h"
 
+#include <array>
 #include <atomic>
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#endif
 #include <cstdint>
 #include <mutex>
 #include <vector>
@@ -49,6 +54,26 @@ private:
     float hpf_prev_in_ = 0.0f;
     float hpf_state_ = 0.0f;
     bool hpf_first_ = true;
+
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    static constexpr int kReferenceSamples = 160;
+    static constexpr int kReferenceBlocks = 8;
+    static constexpr int kCaptureDelaySamples = 320;
+    struct ReferenceBlock {
+        int64_t end_us = 0;
+        std::array<int16_t, kReferenceSamples> pcm{};
+    };
+    static bool CaptureReference(i2s_chan_handle_t, i2s_event_data_t* event, void* context);
+    void DrainReference();
+    int16_t ReferenceAt(int64_t timestamp_us) const;
+
+    QueueHandle_t reference_queue_ = nullptr;
+    std::array<ReferenceBlock, kReferenceBlocks> reference_history_{};
+    size_t reference_next_ = 0;
+    std::array<int16_t, kCaptureDelaySamples> delayed_capture_{};
+    size_t capture_next_ = 0;
+    int64_t capture_end_us_ = 0;
+#endif
 };
 
 #endif  // CONFIG_SUNTON_VOICE

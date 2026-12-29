@@ -605,6 +605,9 @@ private:
     lv_obj_t* ha_status_ = nullptr;
     // Settings page.
     lv_obj_t* settings_volume_ = nullptr;
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    lv_obj_t* settings_aec_label_ = nullptr;
+#endif
     lv_obj_t* settings_brightness_ = nullptr;
     lv_obj_t* settings_ip_ = nullptr;
     lv_obj_t* settings_panel_ = nullptr;
@@ -2018,6 +2021,15 @@ private:
                         true);
             } else if (id == 4) {
                 Application::GetInstance().Reboot();
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+            } else if (id == 7) {
+                auto& app = Application::GetInstance();
+                if (app.SetDeviceAecEnabled(app.GetAecMode() != kAecOnDeviceSide) != ESP_OK) {
+                    if (auto* display = board.GetDisplay()) {
+                        display->ShowNotification("Не удалось изменить AEC");
+                    }
+                }
+#endif
             } else if (id == 5 || id == 6) {
                 auto* theme = LvglThemeManager::GetInstance().GetTheme(id == 5 ? "light" : "dark");
                 if (theme && board.GetDisplay())
@@ -2350,7 +2362,14 @@ private:
         Control(page_settings_, "Сменить сеть", 476, 240, 193, OnSetting, 3);
         label("Панель", 20, 311, 105);
         settings_panel_ = label("", 132, 311, 534);
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+        if (auto* aec = Control(page_settings_, "AEC", 20, 352, 310, OnSetting, 7)) {
+            settings_aec_label_ = lv_obj_get_child(aec, 0);
+        }
+        auto* reboot = Control(page_settings_, "Перезагрузка", 342, 352, 327, OnSetting, 4);
+#else
         auto* reboot = Control(page_settings_, "Перезагрузка", 20, 352, 649, OnSetting, 4);
+#endif
         if (reboot)
             reboot_label_ = lv_obj_get_child(reboot, 0);
     }
@@ -3125,12 +3144,21 @@ private:
         const bool connected = wifi.IsConnected();
         const std::string ssid = connected ? wifi.GetSsid() : "не подключено";
         const std::string ip = connected ? wifi.GetIpAddress() : "";
-        const std::string signature =
+        std::string signature =
             std::to_string(volume) + "|" + std::to_string(brightness) + "|" + ssid + "|" + ip;
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+        const bool aec_enabled = Application::GetInstance().GetAecMode() == kAecOnDeviceSide;
+        signature += aec_enabled ? "|1" : "|0";
+#endif
         if (signature == settings_signature_) {
             return;
         }
         settings_signature_ = signature;
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+        if (settings_aec_label_) {
+            lv_label_set_text_static(settings_aec_label_, aec_enabled ? "AEC: вкл." : "AEC: выкл.");
+        }
+#endif
         char text[16];
         snprintf(text, sizeof(text), "%d%%", volume);
         lv_label_set_text(settings_volume_, text);

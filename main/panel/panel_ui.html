@@ -194,6 +194,11 @@ button.btn:disabled{opacity:.5;cursor:default}
       <label style="flex-direction:row;align-items:center"><input id="mod-weather" type="checkbox"> Погода</label>
       <label style="flex-direction:row;align-items:center"><input id="mod-ha" type="checkbox"> Home Assistant</label>
     </div>
+    <div id="aec-control" hidden>
+      <label style="flex-direction:row;align-items:center">
+        <input id="aec-enabled" type="checkbox"> Эхоподавление (AEC)
+      </label>
+    </div>
     <p class="hint">Выключенный модуль отвечает ошибкой на свои API и голосовые команды; станции, токены и город при этом сохраняются. Wake word включается отдельным переключателем ниже.</p>
     <p class="hint">Изменения применяются сразу и сохраняются в NVS. Тема применяется к экрану устройства.</p>
   </div>
@@ -735,6 +740,13 @@ const stateNames = {
   audiotesting: 'тест аудио', fatalerror: 'ошибка'
 };
 
+let aecSaving=false;
+function displayAec(audio) {
+  const available=typeof audio.aec_enabled==='boolean';
+  $('aec-control').hidden=!available;
+  if (available) $('aec-enabled').checked=audio.aec_enabled;
+}
+
 let statusLoading=false;
 async function loadStatus() {
   if(statusLoading || authInProgress) return;
@@ -757,6 +769,7 @@ async function loadStatus() {
     $('st-heap').textContent = fmtBytes(s.memory.free_heap) + ' из ' + fmtBytes(s.memory.total_heap);
     $('st-psram').textContent = fmtBytes(s.memory.free_psram) + ' из ' + fmtBytes(s.memory.total_psram);
     $('st-nvs').textContent = s.memory.nvs_used + ' / ' + s.memory.nvs_total + ' записей';
+    if (!aecSaving) displayAec(s.audio);
     if (document.activeElement !== $('volume')) {
       $('volume').value = s.audio.volume;
       $('volume-val').textContent = s.audio.volume + '%';
@@ -874,6 +887,21 @@ async function applyModule(patch) {
 $('mod-radio').addEventListener('change', () => applyModule({ radio_enabled: $('mod-radio').checked }));
 $('mod-weather').addEventListener('change', () => applyModule({ weather_enabled: $('mod-weather').checked }));
 $('mod-ha').addEventListener('change', () => applyModule({ ha_enabled: $('mod-ha').checked }));
+
+$('aec-enabled').addEventListener('change', async () => {
+  const control=$('aec-enabled'), enabled=control.checked;
+  aecSaving=control.disabled=true;
+  try {
+    const s=await api('PUT','/api/v1/settings',{aec_enabled:enabled});
+    displayAec(s.audio);
+    showToast('Сохранено');
+  } catch(e) {
+    control.checked=!enabled;
+    showToast(e.message,true);
+  } finally {
+    aecSaving=control.disabled=false;
+  }
+});
 
 $('volume').addEventListener('input', () => { $('volume-val').textContent = $('volume').value + '%'; });
 $('brightness').addEventListener('input', () => { $('brightness-val').textContent = $('brightness').value + '%'; });

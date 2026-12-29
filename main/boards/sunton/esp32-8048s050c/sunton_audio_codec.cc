@@ -5,6 +5,10 @@
 #include "config.h"
 #include "sunton_audio_codec.h"
 
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+#include "application.h"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -50,6 +54,16 @@ SuntonAudioCodec::SuntonAudioCodec(int input_sample_rate, int output_sample_rate
     output_channels_ = 1;
     input_gain_ = 1.0f;
 
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    ESP_ERROR_CHECK(input_sample_rate_ == 16000 && output_sample_rate_ == 24000
+                        ? ESP_OK
+                        : ESP_ERR_NOT_SUPPORTED);
+    reference_queue_ = xQueueCreate(kReferenceBlocks, sizeof(ReferenceBlock));
+    ESP_ERROR_CHECK(reference_queue_ != nullptr ? ESP_OK : ESP_ERR_NO_MEM);
+    input_reference_ = true;
+    input_channels_ = 2;
+#endif
+
     // NS4168 speaker output: verified 16-bit stereo slots, sample duplicated in both slots.
     i2s_chan_config_t tx_chan_cfg =
         I2S_CHANNEL_DEFAULT_CONFIG(XIAOZHI_I2S_PORT(0), I2S_ROLE_MASTER);
@@ -78,6 +92,11 @@ SuntonAudioCodec::SuntonAudioCodec(int input_sample_rate, int output_sample_rate
             },
     };
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &tx_cfg));
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    i2s_event_callbacks_t callbacks{};
+    callbacks.on_sent = CaptureReference;
+    ESP_ERROR_CHECK(i2s_channel_register_event_callback(tx_handle_, &callbacks, this));
+#endif
     ESP_ERROR_CHECK(i2s_channel_enable(tx_handle_));
 
     // Clock zero samples so the NS4168 leaves its noisy power-on idle state, then keep the
@@ -93,7 +112,11 @@ SuntonAudioCodec::SuntonAudioCodec(int input_sample_rate, int output_sample_rate
     i2s_chan_config_t rx_chan_cfg =
         I2S_CHANNEL_DEFAULT_CONFIG(XIAOZHI_I2S_PORT(1), I2S_ROLE_MASTER);
     rx_chan_cfg.dma_desc_num = AUDIO_CODEC_DMA_DESC_NUM;
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    rx_chan_cfg.dma_frame_num = kReferenceSamples;
+#else
     rx_chan_cfg.dma_frame_num = AUDIO_CODEC_DMA_FRAME_NUM;
+#endif
     ESP_ERROR_CHECK(i2s_new_channel(&rx_chan_cfg, nullptr, &rx_handle_));
 
     i2s_std_config_t rx_cfg = {
@@ -152,13 +175,61 @@ SuntonAudioCodec::~SuntonAudioCodec() {
         i2s_del_channel(tx_handle_);
         tx_handle_ = nullptr;
     }
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    vQueueDelete(reference_queue_);
+#endif
 }
+
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+bool SuntonAudioCodec::CaptureReference(i2s_chan_handle_t, i2s_event_data_t* event, void* context) {
+    static_assert(AUDIO_CODEC_DMA_FRAME_NUM == 240);
+    auto* self = static_cast<SuntonAudioCodec*>(context);
+    const auto* stereo = static_cast<const int16_t*>(event->dma_buf);
+    ReferenceBlock block;
+    block.end_us = esp_timer_get_time();
+    // Two 16 kHz samples for every three 24 kHz frames. Average adjacent
+    // frames to limit aliasing in the reference path.
+    for (int i = 0; i < kReferenceSamples; i += 2) {
+        const int frame = i * 3 / 2;
+        block.pcm[i] = (2 * stereo[frame * 2] + stereo[(frame + 1) * 2]) / 3;
+        block.pcm[i + 1] = (stereo[(frame + 1) * 2] + 2 * stereo[(frame + 2) * 2]) / 3;
+    }
+    BaseType_t wake = pdFALSE;
+    if (xQueueIsQueueFullFromISR(self->reference_queue_)) {
+        ReferenceBlock discarded;
+        xQueueReceiveFromISR(self->reference_queue_, &discarded, &wake);
+    }
+    xQueueSendFromISR(self->reference_queue_, &block, &wake);
+    return wake == pdTRUE;
+}
+
+void SuntonAudioCodec::DrainReference() {
+    for (int i = 0; i < kReferenceBlocks &&
+                    xQueueReceive(reference_queue_, &reference_history_[reference_next_], 0);
+         ++i) {
+        reference_next_ = (reference_next_ + 1) % reference_history_.size();
+    }
+}
+
+int16_t SuntonAudioCodec::ReferenceAt(int64_t timestamp_us) const {
+    for (const auto& block : reference_history_) {
+        const int64_t offset_us = timestamp_us - (block.end_us - 10000);
+        if (block.end_us != 0 && offset_us >= 0 && offset_us < 10000) {
+            return block.pcm[offset_us * kReferenceSamples / 10000];
+        }
+    }
+    return 0;
+}
+#endif
 
 int SuntonAudioCodec::Read(int16_t* dest, int samples) {
     std::lock_guard<std::mutex> lock(read_mutex_);
     if (rx_handle_ == nullptr || samples <= 0) {
         return 0;
     }
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    samples /= input_channels_;
+#endif
     read_buffer_.resize(samples);
     size_t bytes_read = 0;
     const esp_err_t result = i2s_channel_read(rx_handle_, read_buffer_.data(),
@@ -168,6 +239,18 @@ int SuntonAudioCodec::Read(int16_t* dest, int samples) {
         return 0;
     }
     const int count = static_cast<int>(bytes_read / sizeof(int32_t));
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    // Delay the microphone by two DMA blocks so the corresponding TX block
+    // has completed. Read completion estimates capture time on this prototype.
+    const int64_t now_us = esp_timer_get_time();
+    const int64_t duration_us = count * 1000000LL / input_sample_rate_;
+    if (capture_end_us_ == 0 || now_us - capture_end_us_ > duration_us + 10000) {
+        delayed_capture_.fill(0);
+    }
+    capture_end_us_ = now_us;
+    DrainReference();
+    const bool aec_enabled = Application::GetInstance().GetAecMode() == kAecOnDeviceSide;
+#endif
     for (int i = 0; i < count; ++i) {
         const int32_t raw = read_buffer_[i] >> 8;
         const float fx = static_cast<float>(raw);
@@ -183,9 +266,23 @@ int SuntonAudioCodec::Read(int16_t* dest, int samples) {
             out *= input_gain_;
         }
         out = std::clamp(out, -32768.0f, 32767.0f);
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+        const auto mic = static_cast<int16_t>(std::lround(out));
+        dest[2 * i] = aec_enabled ? delayed_capture_[capture_next_] : mic;
+        delayed_capture_[capture_next_] = mic;
+        capture_next_ = (capture_next_ + 1) % delayed_capture_.size();
+        const int64_t age_us = (count - i + kCaptureDelaySamples) * 1000000LL / input_sample_rate_;
+        dest[2 * i + 1] = aec_enabled ? ReferenceAt(capture_end_us_ - age_us) : 0;
+#else
         dest[i] = static_cast<int16_t>(std::lround(out));
+#endif
     }
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    std::fill(dest + count * 2, dest + samples * 2, 0);
+    return count * 2;
+#else
     return count;
+#endif
 }
 
 int SuntonAudioCodec::Write(const int16_t* data, int samples) {

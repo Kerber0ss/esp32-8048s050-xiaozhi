@@ -51,8 +51,8 @@ bool IsPairingScreenCode(const std::string& code) {
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
-#if CONFIG_USE_DEVICE_AEC && CONFIG_USE_SERVER_AEC
-#error "CONFIG_USE_DEVICE_AEC and CONFIG_USE_SERVER_AEC cannot be enabled at the same time"
+#if (CONFIG_USE_DEVICE_AEC || CONFIG_SUNTON_EXPERIMENTAL_AEC) && CONFIG_USE_SERVER_AEC
+#error "Device and server echo cancellation cannot be enabled together"
 #elif CONFIG_USE_DEVICE_AEC
     aec_mode_ = kAecOnDeviceSide;
 #elif CONFIG_USE_SERVER_AEC
@@ -103,6 +103,10 @@ void Application::Initialize() {
     // Setup the audio service
     auto codec = board.GetAudioCodec();
     audio_service_.Initialize(codec);
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    aec_mode_ = Settings("audio").GetBool("device_aec") ? kAecOnDeviceSide : kAecOff;
+    audio_service_.EnableDeviceAec(GetAecMode() == kAecOnDeviceSide);
+#endif
     audio_service_.Start();
     ESP_LOGI(TAG, "After board/audio init");
     SystemInfo::PrintHeapStats();
@@ -1833,12 +1837,39 @@ void Application::SendMcpMessage(const std::string& payload) {
     });
 }
 
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+esp_err_t Application::SetDeviceAecEnabled(bool enabled) {
+    std::lock_guard lock(aec_settings_mutex_);
+    const auto mode = enabled ? kAecOnDeviceSide : kAecOff;
+    if (GetAecMode() == mode) {
+        return ESP_OK;
+    }
+    if (GetDeviceState() != kDeviceStateIdle) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    nvs_handle_t handle;
+    auto err = nvs_open("audio", NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_u8(handle, "device_aec", enabled);
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    if (err == ESP_OK) {
+        SetAecMode(mode);
+    }
+    return err;
+}
+#endif
+
 void Application::SetAecMode(AecMode mode) {
     aec_mode_ = mode;
     Schedule([this]() {
         auto& board = Board::GetInstance();
         auto display = board.GetDisplay();
-        switch (aec_mode_) {
+        switch (GetAecMode()) {
             case kAecOff:
                 audio_service_.EnableDeviceAec(false);
                 display->ShowNotification(Lang::Strings::RTC_MODE_OFF);
