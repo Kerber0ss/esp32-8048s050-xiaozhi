@@ -1,5 +1,6 @@
 #include "afe_audio_engine.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
@@ -348,6 +349,23 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
 
 void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
     EventBits_t bits = xEventGroupGetBits(event_group_);
+    if ((bits & kBargeInEnabled) && codec_ != nullptr && codec_->input_reference() &&
+        codec_->input_channels() >= 2 && !data.empty()) {
+        const int channels = codec_->input_channels();
+        const size_t frames = data.size() / channels;
+        int64_t ref_sq = 0;
+        for (size_t i = 0; i < frames; ++i) {
+            const int16_t ref = data[i * channels + channels - 1];
+            ref_sq += static_cast<int64_t>(ref) * ref;
+        }
+        const int ref_rms = static_cast<int>(std::sqrt(static_cast<double>(ref_sq) / frames));
+        int level = reference_level_.load(std::memory_order_relaxed);
+        level -= level / 16;
+        if (ref_rms > level) {
+            level = ref_rms;
+        }
+        reference_level_.store(level, std::memory_order_relaxed);
+    }
     if ((bits & kVoiceProcessingEnabled) && !kUseAfeForVoiceProcessing) {
         OutputRawAudio(data);
     }
@@ -412,6 +430,8 @@ void AfeAudioEngine::EnableBargeInDetection(bool enable) {
         enable = false;
     }
     barge_in_frames_.store(0);
+    barge_in_warmup_.store(enable ? kBargeInWarmupFrames : 0);
+    reference_level_.store(0);
     barge_in_fired_.store(false);
     if (enable) {
         xEventGroupSetBits(event_group_, kBargeInEnabled);
@@ -622,13 +642,22 @@ void AfeAudioEngine::EvaluateBargeIn(const afe_fetch_result_t* result) {
     if (result == nullptr || result->data == nullptr || result->data_size < 2) {
         return;
     }
+    int warmup = barge_in_warmup_.load();
+    if (warmup > 0) {
+        barge_in_warmup_.store(warmup - 1);
+        barge_in_frames_.store(0);
+        return;
+    }
     const int samples = result->data_size / static_cast<int>(sizeof(int16_t));
     int64_t sum = 0;
     for (int i = 0; i < samples; ++i) {
         sum += static_cast<int64_t>(result->data[i]) * result->data[i];
     }
     const float rms = static_cast<float>(std::sqrt(static_cast<double>(sum) / samples));
-    if (result->vad_state != VAD_SPEECH || rms < kBargeInMinRms) {
+    const int ref_level = reference_level_.load(std::memory_order_relaxed);
+    const float threshold =
+        std::max(kBargeInMinRms, static_cast<float>(ref_level) * kBargeInRefRatio);
+    if (result->vad_state != VAD_SPEECH || rms < threshold) {
         barge_in_frames_.store(0);
         return;
     }
@@ -636,7 +665,8 @@ void AfeAudioEngine::EvaluateBargeIn(const afe_fetch_result_t* result) {
     if (frames < kBargeInConsecutiveFrames || barge_in_fired_.exchange(true)) {
         return;
     }
-    ESP_LOGI(TAG, "Local barge-in candidate: rms=%.0f", rms);
+    ESP_LOGI(TAG, "Local barge-in candidate: rms=%.0f ref=%d threshold=%.0f", rms, ref_level,
+             threshold);
     if (barge_in_callback_) {
         barge_in_callback_();
     }

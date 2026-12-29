@@ -63,8 +63,10 @@ private:
     static constexpr EventBits_t kVoiceProcessingEnabled = 1 << 1;
     static constexpr EventBits_t kAfeActive = 1 << 2;
     static constexpr EventBits_t kBargeInEnabled = 1 << 3;
-    static constexpr float kBargeInMinRms = 100.0f;
-    static constexpr int kBargeInConsecutiveFrames = 3;
+    static constexpr float kBargeInMinRms = 120.0f;
+    static constexpr float kBargeInRefRatio = 0.12f;
+    static constexpr int kBargeInConsecutiveFrames = 4;
+    static constexpr int kBargeInWarmupFrames = 5;
     static constexpr size_t kProcessingTaskStackSize = 4096;
 
     AudioCodec* codec_ = nullptr;
@@ -105,6 +107,8 @@ private:
     std::function<void(bool)> vad_state_change_callback_;
     std::function<void()> barge_in_callback_;
     std::atomic<int> barge_in_frames_{0};
+    std::atomic<int> barge_in_warmup_{0};
+    std::atomic<int> reference_level_{0};
     std::atomic<bool> barge_in_fired_{false};
 
     TaskHandle_t wake_word_encode_task_ = nullptr;
