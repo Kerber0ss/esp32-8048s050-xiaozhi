@@ -572,6 +572,9 @@ async function authenticate(action,current,password,message,form) {
       dialog.onclose=()=>location.reload();
       $('recovery-close').onclick=()=>dialog.close();
       dialog.showModal();
+    } else if(action==='login') {
+      fields.disabled=authInProgress=false;
+      await startPanel();
     } else location.reload();
   } catch(e) {
     message.textContent=transportFailed(e) ?

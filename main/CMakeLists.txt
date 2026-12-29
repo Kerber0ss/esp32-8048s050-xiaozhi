@@ -357,9 +357,18 @@ endif()
 if(CONFIG_BOARD_TYPE_SUNTON_ESP32_8048S050C AND CONFIG_SUNTON_VOICE)
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA espressif__esp_jpeg)
 endif()
-idf_component_register(SRCS ${SOURCES}
+set(CIFRA_DIR "${PROJECT_DIR}/third_party/cifra")
+set(CIFRA_SOURCES
+    "${CIFRA_DIR}/blockwise.c"
+    "${CIFRA_DIR}/chash.c"
+    "${CIFRA_DIR}/hmac.c"
+    "${CIFRA_DIR}/pbkdf2.c"
+    "${CIFRA_DIR}/sha256.c"
+)
+idf_component_register(SRCS ${SOURCES} ${CIFRA_SOURCES}
                     EMBED_FILES panel/ota_public.pub ${LANG_SOUNDS} ${COMMON_SOUNDS} ${SUNTON_AVATAR_EMBED_FILES}
                     INCLUDE_DIRS ${INCLUDE_DIRS}
+                    PRIV_INCLUDE_DIRS "${CIFRA_DIR}" "${CIFRA_DIR}/ext"
                     WHOLE_ARCHIVE
                     PRIV_REQUIRES
                         esp_pm
@@ -392,6 +401,7 @@ idf_component_register(SRCS ${SOURCES}
 # Keep project-owned C++ on GNU C++23. ESP-IDF 6 may default to a newer
 # dialect; pin the baseline so main/ does not depend on it.
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    set_source_files_properties(${CIFRA_SOURCES} PROPERTIES COMPILE_OPTIONS "-std=gnu99;-O2")
     include("${PROJECT_DIR}/scripts/gzip_page.cmake")
     embed_gzip_page(${COMPONENT_LIB} "${CMAKE_CURRENT_SOURCE_DIR}/panel/panel_bootstrap.html")
     embed_gzip_page(${COMPONENT_LIB} "${CMAKE_CURRENT_SOURCE_DIR}/panel/panel_ui.html"

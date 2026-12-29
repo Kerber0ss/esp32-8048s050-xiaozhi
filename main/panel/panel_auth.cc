@@ -15,6 +15,8 @@
 
 extern "C" {
 #include <mbedtls/constant_time.h>
+#include "pbkdf2.h"
+#include "sha2.h"
 }
 
 namespace panel::auth {
@@ -24,7 +26,10 @@ constexpr char kKey[] = "access_v1";
 constexpr int64_t kSecond = 1000000;
 constexpr int64_t kResultLifetime = 30 * kSecond;
 constexpr size_t kLength = 26;
+constexpr UBaseType_t kWorkerPriority = tskIDLE_PRIORITY + 1;
 using Digest = std::array<uint8_t, 32>;
+static_assert(sizeof(cf_sha256_context) <= sizeof(cf_chash_ctx));
+static_assert(CF_SHA256_BLOCKSZ <= CF_CHASH_MAXBLK && CF_SHA256_HASHSZ <= CF_MAXHASH);
 struct Credential {
     std::array<uint8_t, 16> salt{};
     Digest password{};
@@ -66,19 +71,12 @@ bool HashCode(std::string_view in, Digest& out) {
            written == out.size();
 }
 
-bool Derive(std::string_view password, const Credential& record, Digest& out) {
-    psa_key_derivation_operation_t op = PSA_KEY_DERIVATION_OPERATION_INIT;
-    bool ok = psa_key_derivation_setup(&op, PSA_ALG_PBKDF2_HMAC(PSA_ALG_SHA_256)) == PSA_SUCCESS &&
-              psa_key_derivation_input_integer(&op, PSA_KEY_DERIVATION_INPUT_COST, 600000) ==
-                  PSA_SUCCESS &&
-              psa_key_derivation_input_bytes(&op, PSA_KEY_DERIVATION_INPUT_SALT, record.salt.data(),
-                                             record.salt.size()) == PSA_SUCCESS &&
-              psa_key_derivation_input_bytes(&op, PSA_KEY_DERIVATION_INPUT_PASSWORD,
-                                             reinterpret_cast<const uint8_t*>(password.data()),
-                                             password.size()) == PSA_SUCCESS &&
-              psa_key_derivation_output_bytes(&op, out.data(), out.size()) == PSA_SUCCESS;
-    psa_key_derivation_abort(&op);
-    return ok;
+void Derive(std::string_view password, const Credential& record, Digest& out) {
+    constexpr uint32_t kIterations = 600000;
+    // Keep the PBKDF2 parameters compatible with access_v1.
+    cf_pbkdf2_hmac(reinterpret_cast<const uint8_t*>(password.data()), password.size(),
+                   record.salt.data(), record.salt.size(), kIterations, out.data(), out.size(),
+                   &cf_sha256);
 }
 
 // The worker owns all fields except ticket until its release-store. Only
@@ -96,8 +94,12 @@ struct Job {
         if (action != Action::Enable) {
             Digest actual;
             bool recover = action == Action::Recover;
-            if (!(recover ? HashCode(current, actual) : Derive(current, record, actual)))
-                return Result::Unavailable;
+            if (recover) {
+                if (!HashCode(current, actual))
+                    return Result::Unavailable;
+            } else {
+                Derive(current, record, actual);
+            }
             const auto& expected = recover ? record.recovery : record.password;
             if (mbedtls_ct_memcmp(actual.data(), expected.data(), actual.size()) != 0)
                 return Result::Invalid;
@@ -105,8 +107,9 @@ struct Job {
         if (action != Action::Login && action != Action::Disable) {
             esp_fill_random(record.salt.data(), record.salt.size());
             recovery = Generate();
-            if (!HashCode(recovery, record.recovery) || !Derive(password, record, record.password))
+            if (!HashCode(recovery, record.recovery))
                 return Result::Unavailable;
+            Derive(password, record, record.password);
         }
         return Result::Success;
     }
@@ -233,7 +236,7 @@ Result Begin(Action action, std::string_view current, std::string_view password,
     job->current = current;
     job->password = password;
     job->ticket = Generate();
-    if (xTaskCreate(Worker, "panel_auth", 6144, job.get(), tskIDLE_PRIORITY, nullptr) != pdPASS) {
+    if (xTaskCreate(Worker, "panel_auth", 6144, job.get(), kWorkerPriority, nullptr) != pdPASS) {
         job.reset();
         return Result::Unavailable;
     }
