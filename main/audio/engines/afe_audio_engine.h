@@ -31,6 +31,8 @@ public:
     void EnableWakeWordDetection(bool enable) override;
     void EnableVoiceProcessing(bool enable) override;
     void EnableDeviceAec(bool enable) override;
+    void EnableBargeInDetection(bool enable) override;
+    void OnBargeIn(std::function<void()> callback) override;
 
     bool HasWakeWord() const override;
     bool IsWakeWordDetectionEnabled() const override;
@@ -60,6 +62,9 @@ private:
     static constexpr EventBits_t kWakeWordEnabled = 1 << 0;
     static constexpr EventBits_t kVoiceProcessingEnabled = 1 << 1;
     static constexpr EventBits_t kAfeActive = 1 << 2;
+    static constexpr EventBits_t kBargeInEnabled = 1 << 3;
+    static constexpr float kBargeInMinRms = 100.0f;
+    static constexpr int kBargeInConsecutiveFrames = 3;
     static constexpr size_t kProcessingTaskStackSize = 4096;
 
     AudioCodec* codec_ = nullptr;
@@ -98,6 +103,9 @@ private:
     std::function<void(const std::string&)> wake_word_detected_callback_;
     std::function<void(std::vector<int16_t>&&)> output_callback_;
     std::function<void(bool)> vad_state_change_callback_;
+    std::function<void()> barge_in_callback_;
+    std::atomic<int> barge_in_frames_{0};
+    std::atomic<bool> barge_in_fired_{false};
 
     TaskHandle_t wake_word_encode_task_ = nullptr;
     StaticTask_t* wake_word_encode_task_buffer_ = nullptr;
@@ -115,6 +123,7 @@ private:
     void OutputRawAudio(const std::vector<int16_t>& data);
     void HandleWakeWordResult(const afe_fetch_result_t* result);
     void HandleVoiceResult(const afe_fetch_result_t* result);
+    void EvaluateBargeIn(const afe_fetch_result_t* result);
 };
 
 #endif

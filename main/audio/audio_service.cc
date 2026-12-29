@@ -104,6 +104,11 @@ void AudioService::Initialize(AudioCodec* codec) {
             callbacks_.on_wake_word_detected(wake_word);
         }
     });
+    audio_engine_->OnBargeIn([this]() {
+        if (callbacks_.on_barge_in) {
+            callbacks_.on_barge_in();
+        }
+    });
 
     esp_timer_create_args_t audio_power_timer_args = {
         .callback =
@@ -123,6 +128,7 @@ void AudioService::Start() {
     service_stopped_.store(false);
     xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING | AS_EVENT_WAKE_WORD_RUNNING |
                                            AS_EVENT_AUDIO_PROCESSOR_RUNNING |
+                                           AS_EVENT_BARGE_IN_RUNNING |
                                            AS_EVENT_AUDIO_INPUT_STOP_REQUEST);
 
     esp_timer_start_periodic(audio_power_timer_, 1000000);
@@ -195,7 +201,8 @@ void AudioService::Stop() {
     esp_timer_stop(audio_power_timer_);
     service_stopped_.store(true);
     xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING | AS_EVENT_WAKE_WORD_RUNNING |
-                                         AS_EVENT_AUDIO_PROCESSOR_RUNNING);
+                                         AS_EVENT_AUDIO_PROCESSOR_RUNNING |
+                                         AS_EVENT_BARGE_IN_RUNNING);
 
     bool notify_drained = false;
     {
@@ -262,9 +269,9 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
 
 void AudioService::AudioInputTask() {
     std::vector<int16_t> data;  // Reuse the microphone buffer between 10 ms reads.
-    constexpr EventBits_t kAudioInputActiveBits = AS_EVENT_AUDIO_TESTING_RUNNING |
-                                                  AS_EVENT_WAKE_WORD_RUNNING |
-                                                  AS_EVENT_AUDIO_PROCESSOR_RUNNING;
+    constexpr EventBits_t kAudioInputActiveBits =
+        AS_EVENT_AUDIO_TESTING_RUNNING | AS_EVENT_WAKE_WORD_RUNNING |
+        AS_EVENT_AUDIO_PROCESSOR_RUNNING | AS_EVENT_BARGE_IN_RUNNING;
 
     while (true) {
         EventBits_t bits = xEventGroupWaitBits(
@@ -329,7 +336,8 @@ void AudioService::AudioInputTask() {
         }
 
         /* Feed the selected audio engine */
-        if (bits & (AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING)) {
+        if (bits & (AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING |
+                    AS_EVENT_BARGE_IN_RUNNING)) {
             constexpr int samples = 160;  // 10ms
             if (ReadAudioData(data, 16000, samples)) {
                 audio_engine_->Feed(std::move(data));
@@ -829,6 +837,22 @@ void AudioService::EnableDeviceAec(bool enable) {
         audio_engine_->EnableDeviceAec(enable);
     } else {
         ESP_LOGI(TAG, "Deferring AEC change until the audio engine is initialized");
+    }
+}
+
+void AudioService::EnableBargeInDetection(bool enable) {
+    if (enable) {
+        if (!InitializeAudioEngine()) {
+            xEventGroupClearBits(event_group_, AS_EVENT_BARGE_IN_RUNNING);
+            return;
+        }
+        audio_engine_->EnableBargeInDetection(true);
+        xEventGroupSetBits(event_group_, AS_EVENT_BARGE_IN_RUNNING);
+    } else {
+        if (audio_engine_initialized_) {
+            audio_engine_->EnableBargeInDetection(false);
+        }
+        xEventGroupClearBits(event_group_, AS_EVENT_BARGE_IN_RUNNING);
     }
 }
 

@@ -122,6 +122,7 @@ void Application::Initialize() {
     callbacks.on_vad_change = [this](bool speaking) {
         xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
     };
+    callbacks.on_barge_in = [this]() { Schedule([this]() { HandleBargeIn(); }); };
     callbacks.on_playback_drained = [this]() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_PLAYBACK_DRAINED);
     };
@@ -1249,6 +1250,19 @@ void Application::HandleWakeWordDetectedEvent() {
     }
 }
 
+void Application::HandleBargeIn() {
+    if (GetDeviceState() != kDeviceStateSpeaking) {
+        return;
+    }
+    ESP_LOGI(TAG, "Local barge-in: stopping playback");
+    AbortSpeaking(kAbortReasonNone);
+    while (audio_service_.PopPacketFromSendQueue()) {
+    }
+    audio_service_.ResetDecoder();
+    play_popup_on_listening_ = false;
+    SetListeningMode(GetDefaultListeningMode());
+}
+
 void Application::BeginWakeWordInvoke(const std::string& wake_word) {
     // Must run in the main task with the device in idle state
     audio_service_.EncodeWakeWord();
@@ -1325,6 +1339,9 @@ void Application::HandleStateChangedEvent() {
     if (new_state != kDeviceStateIdle) {
         CancelWakeWordTest();
     }
+
+    audio_service_.EnableBargeInDetection(new_state == kDeviceStateSpeaking &&
+                                          GetAecMode() == kAecOnDeviceSide);
 
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
@@ -1628,10 +1645,11 @@ void Application::SetListeningMode(ListeningMode mode) {
 }
 
 ListeningMode Application::GetDefaultListeningMode() const {
-    // Device-side AEC cannot reliably suppress the Sunton speaker echo, and
-    // realtime listening streams the residual TTS to the server, where it
-    // triggers false barge-in. Keep the microphone half-duplex while the
-    // speaker is active; wake word and touch still interrupt playback.
+    // Keep the uplink half-duplex while the Sunton speaker is active: streaming
+    // microphone audio to the server during TTS lets residual echo trigger a
+    // false server barge-in. With device AEC enabled, AfeAudioEngine runs a
+    // local double-talk detector on the AEC output and interrupts playback
+    // locally when it hears near-end user speech.
     return kListeningModeAutoStop;
 }
 
