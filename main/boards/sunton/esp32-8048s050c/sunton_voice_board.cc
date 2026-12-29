@@ -189,6 +189,7 @@ const EmotionPlate kEmotionPlates[] = {
     {"confused", sunton_emotion_confused_jpg, sunton_emotion_confused_jpg_length},
 };
 constexpr uint32_t kLocalEmotionHoldMs = 10000;
+constexpr uint32_t kPortraitSwipeEmotionHoldMs = 1500;
 
 // Server emotion names (and common synonyms) mapped to a plate id; "" is the
 // neutral face and nullptr means the plate set does not know the name.
@@ -922,9 +923,9 @@ private:
         }
     }
 
-    void ApplyLocalEmotionLocked(const char* id) {
+    void ApplyLocalEmotionLocked(const char* id, uint32_t hold_ms = kLocalEmotionHoldMs) {
         RequestEmotionLocked(id);
-        local_hold_until_ = lv_tick_get() + kLocalEmotionHoldMs;
+        local_hold_until_ = lv_tick_get() + hold_ms;
     }
 
     // ---- idle screen: left rail of pages ----
@@ -3429,19 +3430,18 @@ private:
         if (code == LV_EVENT_PRESSED) {
             self->press_origin_ = point;
             self->dragged_ = false;
-        }
-        if (std::abs(point.x - self->press_origin_.x) > 16 ||
-            std::abs(point.y - self->press_origin_.y) > 16)
-            self->dragged_ = true;
-        if (code != LV_EVENT_SHORT_CLICKED) {
-            const int dx = point.x - kContentX - kAvatarCardWidth / 2;
-            self->gaze_target_ = std::clamp(dx / 40, -4, 4);
-            self->gaze_at_ = lv_tick_get() + 850;
-            if (code == LV_EVENT_PRESSED)
-                self->next_blink_at_ = lv_tick_get();
+            self->next_blink_at_ = lv_tick_get();
             return;
         }
         if (self->dragged_)
+            return;
+        if (std::abs(point.x - self->press_origin_.x) > 16 ||
+            std::abs(point.y - self->press_origin_.y) > 16) {
+            self->dragged_ = true;
+            self->ApplyLocalEmotionLocked("happy", kPortraitSwipeEmotionHoldMs);
+            return;
+        }
+        if (code != LV_EVENT_SHORT_CLICKED)
             return;
         auto& app = Application::GetInstance();
         const DeviceState state = app.GetDeviceState();
