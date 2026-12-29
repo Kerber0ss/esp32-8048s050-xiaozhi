@@ -423,6 +423,10 @@ cJSON* BuildSettingsJson(const std::optional<int>& volume_override = std::nullop
         volume = codec->output_volume();
     }
     cJSON_AddNumberToObject(audio, "volume", volume);
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    cJSON_AddBoolToObject(audio, "aec_enabled",
+                          Application::GetInstance().GetAecMode() == kAecOnDeviceSide);
+#endif
 
     int brightness = 0;
     if (brightness_override) {
@@ -463,6 +467,27 @@ esp_err_t HandlePutSettings(httpd_req_t* req) {
     CJsonUniquePtr body(ParseJsonBody(req, error));
     if (!body || !cJSON_IsObject(body.get())) {
         return SendError(req, "400 Bad Request", error.empty() ? "ожидается JSON-объект" : error);
+    }
+    std::optional<bool> aec_enabled;
+    if (!ParseOptionalBool(body.get(), "aec_enabled", aec_enabled, error)) {
+        return SendError(req, "400 Bad Request", error);
+    }
+    if (aec_enabled) {
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+        if (cJSON_GetArraySize(body.get()) != 1) {
+            return SendError(req, "400 Bad Request", "изменяйте AEC отдельным запросом");
+        }
+        const auto err = Application::GetInstance().SetDeviceAecEnabled(*aec_enabled);
+        if (err == ESP_ERR_INVALID_STATE) {
+            return SendError(req, "409 Conflict", "завершите разговор перед изменением AEC");
+        }
+        if (err != ESP_OK) {
+            return SendError(req, "500 Internal Server Error", "не удалось сохранить AEC");
+        }
+        return HandleGetSettings(req);
+#else
+        return SendError(req, "400 Bad Request", "эхоподавление недоступно");
+#endif
     }
     auto& board = Board::GetInstance();
     auto codec = board.GetAudioCodec();
@@ -816,6 +841,10 @@ esp_err_t HandleStatus(httpd_req_t* req) {
 
     cJSON* audio = cJSON_CreateObject();
     cJSON_AddItemToObject(root.get(), "audio", audio);
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    cJSON_AddBoolToObject(audio, "aec_enabled",
+                          Application::GetInstance().GetAecMode() == kAecOnDeviceSide);
+#endif
     if (auto codec = board.GetAudioCodec()) {
         cJSON_AddNumberToObject(audio, "volume", codec->output_volume());
         cJSON_AddNumberToObject(audio, "input_sample_rate", codec->input_sample_rate());

@@ -272,7 +272,7 @@ class AvatarStorageLayoutTests(unittest.TestCase):
                     rows.append(fields)
         return rows
 
-    def test_avatar_storage_variant_swaps_only_the_partition_table(self):
+    def test_avatar_storage_variant_uses_its_partition_table_and_aec(self):
         base_rows = self._table_rows(self.BASE_TABLE)
         avatar_rows = self._table_rows(self.AVATAR_TABLE)
         self.assertEqual(len(base_rows), 6)
@@ -304,8 +304,8 @@ class AvatarStorageLayoutTests(unittest.TestCase):
         self.assertEqual(
             [item for item in variant_options if item not in voice_options],
             [
-                'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME='
-                '"partitions/v2/16m_sunton_avatar.csv"'
+                "CONFIG_SUNTON_EXPERIMENTAL_AEC=y",
+                'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions/v2/16m_sunton_avatar.csv"',
             ],
         )
         self.assertEqual(

@@ -73,6 +73,7 @@
         {
             "name": "esp32-8048s050c-voice-avatar-storage",
             "sdkconfig_append": [
+                "CONFIG_SUNTON_EXPERIMENTAL_AEC=y",
                 "CONFIG_BOARD_TYPE_SUNTON_ESP32_8048S050C=y",
                 "CONFIG_SPIRAM_MEMTEST=y",
                 "CONFIG_SPIRAM_XIP_FROM_PSRAM=y",

@@ -28,6 +28,7 @@ HTTP-сервер на порту 80 запускается из `Application::H
 | `GET /api/v1/settings` | Текущие громкость, яркость, тема и часовой пояс |
 | `GET /api/v1/screen-timers`, `PUT /api/v1/screen-timers` | Прочитать или заменить настройки обоих таймеров экрана |
 | `PUT /api/v1/settings` | Изменить `volume` (0–100), `brightness` (1–100), `theme` (`light`/`dark`) и/или `timezone` (`UTC`/`Europe/Kyiv`); значения сохраняются в NVS существующими настройками аудио/экрана и модулем `device_clock` |
+| `PUT /api/v1/settings` с `{"aec_enabled": true}` или `false` | Изменить только AEC в режиме ожидания. Текущее значение возвращается как `audio.aec_enabled` в settings и status на сборках с поддержкой AEC. Настройка общая для веб-панели и экрана, сохраняется после перезагрузки. По умолчанию выключено. |
 | `POST /api/v1/reboot` | Перезагрузка через основной цикл приложения |
 | `GET /api/v1/home-assistant` | `url` и признак `has_token` (токен не возвращается) |
 | `PUT /api/v1/home-assistant` | Сохранить `url` и/или `token`; пустой `token` удаляет токен, пустой `url` очищает адрес |

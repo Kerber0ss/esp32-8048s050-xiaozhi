@@ -6,6 +6,7 @@
 #include <freertos/event_groups.h>
 #include <freertos/task.h>
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -138,7 +139,10 @@ public:
     void SendMcpMessage(const std::string& payload);
     void RegisterMcpBroadcastCallback(std::function<void(const std::string&)> callback);
     void SetAecMode(AecMode mode);
-    AecMode GetAecMode() const { return aec_mode_; }
+    AecMode GetAecMode() const { return aec_mode_.load(); }
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    esp_err_t SetDeviceAecEnabled(bool enabled);
+#endif
     void PlaySound(const std::string_view& sound);
     AudioService& GetAudioService() { return audio_service_; }
 
@@ -161,7 +165,10 @@ private:
     esp_timer_handle_t startup_wake_word_hint_timer_ = nullptr;
     DeviceStateMachine state_machine_;
     ListeningMode listening_mode_ = kListeningModeAutoStop;
-    AecMode aec_mode_ = kAecOff;
+    std::atomic<AecMode> aec_mode_{kAecOff};
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+    std::mutex aec_settings_mutex_;
+#endif
     // Callbacks publish only the latest result. The main task owns the visible alert.
     std::optional<std::string> pending_protocol_status_;
     std::string last_error_message_;

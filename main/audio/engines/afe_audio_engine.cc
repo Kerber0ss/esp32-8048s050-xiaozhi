@@ -482,8 +482,13 @@ void AfeAudioEngine::ApplyAfeControls() {
         }
     }
     if (codec_->input_reference()) {
+#if CONFIG_SUNTON_EXPERIMENTAL_AEC
+        const bool enable_aec =
+            device_aec_enabled_.load() && (bits & (kWakeWordEnabled | kVoiceProcessingEnabled));
+#else
         const bool enable_aec = (bits & kWakeWordEnabled) ||
                                 (device_aec_enabled_.load() && (bits & kVoiceProcessingEnabled));
+#endif
         if (enable_aec) {
             afe_iface_->enable_aec(afe_data_);
         } else {
