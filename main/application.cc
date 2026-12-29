@@ -1628,7 +1628,11 @@ void Application::SetListeningMode(ListeningMode mode) {
 }
 
 ListeningMode Application::GetDefaultListeningMode() const {
-    return aec_mode_ == kAecOff ? kListeningModeAutoStop : kListeningModeRealtime;
+    // Device-side AEC cannot reliably suppress the Sunton speaker echo, and
+    // realtime listening streams the residual TTS to the server, where it
+    // triggers false barge-in. Keep the microphone half-duplex while the
+    // speaker is active; wake word and touch still interrupt playback.
+    return kListeningModeAutoStop;
 }
 
 void Application::Reboot() {
