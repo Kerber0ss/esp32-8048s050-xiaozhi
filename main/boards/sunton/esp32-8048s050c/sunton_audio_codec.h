@@ -59,12 +59,14 @@ private:
     static constexpr int kReferenceSamples = 160;
     static constexpr int kReferenceBlocks = 8;
     static constexpr int kCaptureDelaySamples = 320;
+    static constexpr int64_t kCaptureRestartGapUs = 40000;
     struct ReferenceBlock {
         int64_t end_us = 0;
         std::array<int16_t, kReferenceSamples> pcm{};
     };
     static bool CaptureReference(i2s_chan_handle_t, i2s_event_data_t* event, void* context);
     void DrainReference();
+    void DiscardStaleCapture();
     int16_t ReferenceAt(int64_t timestamp_us) const;
 
     QueueHandle_t reference_queue_ = nullptr;
@@ -73,6 +75,7 @@ private:
     std::array<int16_t, kCaptureDelaySamples> delayed_capture_{};
     size_t capture_next_ = 0;
     int64_t capture_end_us_ = 0;
+    int64_t last_read_us_ = 0;
 #endif
 };
 
