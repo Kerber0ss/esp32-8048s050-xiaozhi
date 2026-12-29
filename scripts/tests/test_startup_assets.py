@@ -169,6 +169,7 @@ class StartupAssetsTests(unittest.TestCase):
             };
             struct AudioServiceCallbacks {
                 std::function<void()> on_send_queue_available, on_playback_drained;
+                std::function<void()> on_barge_in;
                 std::function<void(const std::string&)> on_wake_word_detected;
                 std::function<void(bool)> on_vad_change;
                 std::function<void(unsigned, unsigned)> on_playback_progress;
@@ -236,6 +237,7 @@ class StartupAssetsTests(unittest.TestCase):
                 void Initialize();
                 bool CheckAssetsVersion();
                 void SetDeviceState(DeviceState) {}
+                void HandleBargeIn() {}
                 template <class... T> void Alert(T&&...) {}
                 template <class T> void Schedule(T callback) { callback(); }
             };

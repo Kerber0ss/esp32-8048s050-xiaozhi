@@ -1,6 +1,8 @@
 #include "afe_audio_engine.h"
 
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
@@ -347,6 +349,23 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
 
 void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
     EventBits_t bits = xEventGroupGetBits(event_group_);
+    if ((bits & kBargeInEnabled) && codec_ != nullptr && codec_->input_reference() &&
+        codec_->input_channels() >= 2 && !data.empty()) {
+        const int channels = codec_->input_channels();
+        const size_t frames = data.size() / channels;
+        int64_t ref_sq = 0;
+        for (size_t i = 0; i < frames; ++i) {
+            const int16_t ref = data[i * channels + channels - 1];
+            ref_sq += static_cast<int64_t>(ref) * ref;
+        }
+        const int ref_rms = static_cast<int>(std::sqrt(static_cast<double>(ref_sq) / frames));
+        int level = reference_level_.load(std::memory_order_relaxed);
+        level -= level / 16;
+        if (ref_rms > level) {
+            level = ref_rms;
+        }
+        reference_level_.store(level, std::memory_order_relaxed);
+    }
     if ((bits & kVoiceProcessingEnabled) && !kUseAfeForVoiceProcessing) {
         OutputRawAudio(data);
     }
@@ -405,6 +424,27 @@ void AfeAudioEngine::EnableDeviceAec(bool enable) {
     UpdateAecState();
 }
 
+void AfeAudioEngine::EnableBargeInDetection(bool enable) {
+    if (enable && (codec_ == nullptr || !codec_->input_reference())) {
+        ESP_LOGW(TAG, "Local barge-in requires a playback reference channel");
+        enable = false;
+    }
+    barge_in_frames_.store(0);
+    barge_in_warmup_.store(enable ? kBargeInWarmupFrames : 0);
+    reference_level_.store(0);
+    barge_in_fired_.store(false);
+    if (enable) {
+        xEventGroupSetBits(event_group_, kBargeInEnabled);
+    } else {
+        xEventGroupClearBits(event_group_, kBargeInEnabled);
+    }
+    UpdateActiveState();
+}
+
+void AfeAudioEngine::OnBargeIn(std::function<void()> callback) {
+    barge_in_callback_ = std::move(callback);
+}
+
 bool AfeAudioEngine::HasWakeWord() const { return wake_detector_ != WakeDetector::kNone; }
 
 std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
@@ -440,7 +480,7 @@ void AfeAudioEngine::OnVadStateChange(std::function<void(bool speaking)> callbac
 void AfeAudioEngine::UpdateActiveState() {
     EventBits_t bits = xEventGroupGetBits(event_group_);
     const bool afe_active =
-        afe_data_ != nullptr && ((bits & kWakeWordEnabled) ||
+        afe_data_ != nullptr && ((bits & (kWakeWordEnabled | kBargeInEnabled)) ||
                                  (kUseAfeForVoiceProcessing && (bits & kVoiceProcessingEnabled)));
     if (afe_active) {
         xEventGroupSetBits(event_group_, kAfeActive);
@@ -484,10 +524,12 @@ void AfeAudioEngine::ApplyAfeControls() {
     if (codec_->input_reference()) {
 #if CONFIG_SUNTON_EXPERIMENTAL_AEC
         const bool enable_aec =
-            device_aec_enabled_.load() && (bits & (kWakeWordEnabled | kVoiceProcessingEnabled));
+            device_aec_enabled_.load() &&
+            (bits & (kWakeWordEnabled | kVoiceProcessingEnabled | kBargeInEnabled));
 #else
         const bool enable_aec = (bits & kWakeWordEnabled) ||
-                                (device_aec_enabled_.load() && (bits & kVoiceProcessingEnabled));
+                                (device_aec_enabled_.load() && (bits & kVoiceProcessingEnabled)) ||
+                                (bits & kBargeInEnabled);
 #endif
         if (enable_aec) {
             afe_iface_->enable_aec(afe_data_);
@@ -551,6 +593,9 @@ void AfeAudioEngine::ProcessingTask() {
         }
 
         EventBits_t bits = xEventGroupGetBits(event_group_);
+        if ((bits & kBargeInEnabled) && barge_in_callback_) {
+            EvaluateBargeIn(result);
+        }
         if (bits & kWakeWordEnabled) {
             HandleWakeWordResult(result);
         }
@@ -590,6 +635,40 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
     UpdateActiveState();
     if (wake_word_detected_callback_) {
         wake_word_detected_callback_(last_detected_wake_word_);
+    }
+}
+
+void AfeAudioEngine::EvaluateBargeIn(const afe_fetch_result_t* result) {
+    if (result == nullptr || result->data == nullptr || result->data_size < 2) {
+        return;
+    }
+    int warmup = barge_in_warmup_.load();
+    if (warmup > 0) {
+        barge_in_warmup_.store(warmup - 1);
+        barge_in_frames_.store(0);
+        return;
+    }
+    const int samples = result->data_size / static_cast<int>(sizeof(int16_t));
+    int64_t sum = 0;
+    for (int i = 0; i < samples; ++i) {
+        sum += static_cast<int64_t>(result->data[i]) * result->data[i];
+    }
+    const float rms = static_cast<float>(std::sqrt(static_cast<double>(sum) / samples));
+    const int ref_level = reference_level_.load(std::memory_order_relaxed);
+    const float threshold =
+        std::max(kBargeInMinRms, static_cast<float>(ref_level) * kBargeInRefRatio);
+    if (result->vad_state != VAD_SPEECH || rms < threshold) {
+        barge_in_frames_.store(0);
+        return;
+    }
+    const int frames = barge_in_frames_.fetch_add(1) + 1;
+    if (frames < kBargeInConsecutiveFrames || barge_in_fired_.exchange(true)) {
+        return;
+    }
+    ESP_LOGI(TAG, "Local barge-in candidate: rms=%.0f ref=%d threshold=%.0f", rms, ref_level,
+             threshold);
+    if (barge_in_callback_) {
+        barge_in_callback_();
     }
 }
 
