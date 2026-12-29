@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -360,7 +361,46 @@ esp_err_t HandleIndex(httpd_req_t* req) {
     SetCommonHeaders(req, true);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    return httpd_resp_send(req, kPanelHtml, kPanelHtmlEnd - kPanelHtml);
+    return httpd_resp_send(req, kPanelBootstrap, kPanelBootstrapEnd - kPanelBootstrap);
+}
+
+esp_err_t HandlePanelUi(httpd_req_t* req) {
+    const size_t size = kPanelHtmlEnd - kPanelHtml;
+    if (httpd_req_get_hdr_value_len(req, "Range") == 0) {
+        SetCommonHeaders(req, true);
+        httpd_resp_set_type(req, "text/html; charset=utf-8");
+        httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+        return httpd_resp_send(req, kPanelHtml, size);
+    }
+
+    char range[48]{};
+    size_t first = 0;
+    size_t last = 0;
+    bool valid = false;
+    if (httpd_req_get_hdr_value_str(req, "Range", range, sizeof(range)) == ESP_OK &&
+        std::string_view(range).starts_with("bytes=")) {
+        const char* end = range + std::strlen(range);
+        const auto start = std::from_chars(range + 6, end, first);
+        if (start.ec == std::errc{} && start.ptr < end && *start.ptr == '-') {
+            const auto finish = std::from_chars(start.ptr + 1, end, last);
+            valid = finish.ec == std::errc{} && finish.ptr == end && first < size && last >= first;
+        }
+    }
+    if (!valid) {
+        const auto content_range = "bytes */" + std::to_string(size);
+        httpd_resp_set_hdr(req, "Content-Range", content_range.c_str());
+        return SendError(req, "416 Range Not Satisfiable", "Недопустимый диапазон страницы");
+    }
+    constexpr size_t kMaxPartSize = 4096;
+    last = std::min({last, size - 1, first + kMaxPartSize - 1});
+    const auto content_range =
+        "bytes " + std::to_string(first) + "-" + std::to_string(last) + "/" + std::to_string(size);
+    SetCommonHeaders(req);
+    httpd_resp_set_status(req, "206 Partial Content");
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Content-Range", content_range.c_str());
+    httpd_resp_set_hdr(req, "Accept-Ranges", "bytes");
+    return httpd_resp_send(req, kPanelHtml + first, last - first + 1);
 }
 
 cJSON* BuildSettingsJson(const std::optional<int>& volume_override = std::nullopt,
@@ -1899,8 +1939,9 @@ struct HandlerEntry {
 // when protection is enabled, including future GET routes and backup sources.
 esp_err_t Dispatch(httpd_req_t* req) {
     const auto* entry = static_cast<const HandlerEntry*>(req->user_ctx);
-    if (entry->handler != HandleIndex && entry->handler != AuthStatus &&
-        entry->handler != Guarded<AuthAction> && !auth::Allow(SessionCookie(req)))
+    if (entry->handler != HandleIndex && entry->handler != HandlePanelUi &&
+        entry->handler != AuthStatus && entry->handler != Guarded<AuthAction> &&
+        !auth::Allow(SessionCookie(req)))
         return SendError(req, "401 Unauthorized", "Войдите в панель");
     return entry->handler(req);
 }
@@ -1909,6 +1950,7 @@ const HandlerEntry kHandlers[] = {
     {"/api/v1/auth", HTTP_GET, AuthStatus},
     {"/api/v1/auth", HTTP_POST, Guarded<AuthAction>},
     {"/", HTTP_GET, HandleIndex},
+    {"/panel-ui", HTTP_GET, HandlePanelUi},
     {"/api/v1/diagnostics", HTTP_GET, HandleDiagnostics},
     {"/api/v1/status", HTTP_GET, HandleStatus},
     {"/api/v1/settings", HTTP_GET, HandleGetSettings},

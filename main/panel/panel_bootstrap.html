@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Панель устройства</title>
+<style>
+  :root { color-scheme: light dark; font: 16px system-ui, sans-serif }
+  main { max-width: 24rem; margin: 12vh auto; padding: 1.5rem }
+  h1 { font-size: 1.25rem }
+  progress { width: 100% }
+</style>
+<main>
+  <h1>Панель устройства</h1>
+  <p id="status" role="status">Загружаю страницу…</p>
+  <progress id="progress" aria-label="Загрузка страницы"></progress>
+  <button id="retry" hidden>Продолжить загрузку</button>
+  <noscript><a href="/panel-ui">Открыть страницу целиком</a></noscript>
+</main>
+<script>
+(() => {
+const status = document.getElementById('status');
+const progress = document.getElementById('progress');
+const retry = document.getElementById('retry');
+const partSize = 4096;
+const maxPageSize = 128 * 1024;
+let page, offset = 0;
+
+async function part(first) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const response = await fetch('/panel-ui', {
+        headers: {Range: 'bytes=' + first + '-' + (first + partSize - 1)},
+        signal: controller.signal
+      });
+      const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range') || '');
+      if (response.status !== 206 || !range) throw new Error('Не получен фрагмент страницы.');
+      const [, start, end, size] = range.map(Number);
+      if (start !== first || end < start || end >= size || end - start >= partSize ||
+          size > maxPageSize || (page && size !== page.length))
+        throw new Error('Не удалось сверить фрагмент страницы.');
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.length !== end - start + 1) throw new Error('Фрагмент получен не полностью.');
+      return {bytes, size};
+    } catch (error) {
+      if (attempt === 3) throw error;
+      status.textContent = 'Связь прервалась. Повторяю загрузку фрагмента…';
+      await new Promise(resolve => setTimeout(resolve, 300 * (attempt + 1)));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+async function load() {
+  retry.hidden = true;
+  status.textContent = 'Загружаю страницу…';
+  try {
+    while (!page || offset < page.length) {
+      const {bytes, size} = await part(offset);
+      if (!page) {
+        page = new Uint8Array(size);
+        progress.max = size;
+      }
+      page.set(bytes, offset);
+      offset += bytes.length;
+      progress.value = offset;
+      status.textContent = 'Загружаю страницу…';
+    }
+    let html;
+    try {
+      html = await new Response(new Blob([page]).stream()
+        .pipeThrough(new DecompressionStream('gzip'))).text();
+    } catch (error) {
+      page = undefined;
+      offset = 0;
+      progress.removeAttribute('value');
+      throw error;
+    }
+    document.open();
+    document.write(html);
+    document.close();
+  } catch (error) {
+    status.textContent = 'Не удалось загрузить страницу. Проверьте подключение к устройству.';
+    retry.hidden = false;
+  }
+}
+
+if (typeof DecompressionStream === 'function') {
+  retry.onclick = load;
+  load();
+} else {
+  location.replace('/panel-ui');
+}
+})();
+</script>

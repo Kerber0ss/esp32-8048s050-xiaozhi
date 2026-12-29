@@ -505,8 +505,9 @@ button.btn:disabled{opacity:.5;cursor:default}
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
-async function api(method, path, body) {
+async function api(method, path, body, signal) {
   const options = { method, credentials: 'same-origin', headers: { 'X-Panel-Request': '1' } };
+  if (signal) options.signal = signal;
   if (body !== undefined) {
     options.headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(body);
@@ -526,6 +527,30 @@ async function api(method, path, body) {
 }
 
 const authPath='/api/v1/auth';
+let authInProgress=false;
+async function authRequest(method,body,wait=15000) {
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),wait);
+  try { return await api(method,authPath,body,controller.signal); }
+  finally { clearTimeout(timeout); }
+}
+const transportFailed=e=>e.name==='AbortError' || e instanceof TypeError;
+async function finishAuthentication(ticket,message) {
+  const deadline=performance.now()+180000;
+  message.textContent='Устройство проверяет данные…';
+  while(performance.now()<deadline) {
+    await new Promise(resolve=>setTimeout(resolve,1250));
+    try {
+      const result=await authRequest('POST',{action:'finish',ticket},6500);
+      if(!result.pending) return result;
+      message.textContent='Устройство проверяет данные…';
+    } catch(e) {
+      if(!transportFailed(e)) throw e;
+      message.textContent='Связь прервалась. Повторяю запрос результата…';
+    }
+  }
+  throw new Error('Устройство не вернуло результат за три минуты.');
+}
 window.addEventListener('pageshow',e=>{ if(e.persisted) location.reload(); });
 async function authenticate(action,current,password,message,form) {
   const fields=form.querySelector('fieldset');
@@ -534,15 +559,11 @@ async function authenticate(action,current,password,message,form) {
     message.textContent='Пароль должен содержать от 8 символов до 128 байт.';
     return;
   }
-  fields.disabled=true;
-  message.textContent='Проверка…';
+  fields.disabled=authInProgress=true;
+  message.textContent='Отправляю запрос на устройство…';
   try {
-    let result=await api('POST',authPath,{action,current,password});
-    const ticket=result.ticket;
-    while(result.pending) {
-      await new Promise(resolve=>setTimeout(resolve,750));
-      result=await api('POST',authPath,{action:'finish',ticket});
-    }
+    let result=await authRequest('POST',{action,current,password});
+    if(result.pending) result=await finishAuthentication(result.ticket,message);
     if(!result.ok) throw new Error('Не удалось сохранить настройки');
     form.reset();
     if(result.recovery) {
@@ -551,10 +572,14 @@ async function authenticate(action,current,password,message,form) {
       dialog.onclose=()=>location.reload();
       $('recovery-close').onclick=()=>dialog.close();
       dialog.showModal();
+    } else if(action==='login') {
+      fields.disabled=authInProgress=false;
+      await startPanel();
     } else location.reload();
   } catch(e) {
-    message.textContent=e.message;
-    fields.disabled=false;
+    message.textContent=transportFailed(e) ?
+      'Не получен ответ на запрос. Обновите страницу, чтобы проверить состояние доступа.' : e.message;
+    fields.disabled=authInProgress=false;
   }
 }
 function setupLogin() {
@@ -606,17 +631,21 @@ function setupAccess(enabled) {
   $('access-logout').onclick=()=>authenticate('logout','','',$('access-message'),form);
 }
 async function startPanel() {
+  const message=$('login-message'), retry=$('login-retry');
+  retry.hidden=true;
+  message.textContent='Подключение…';
   try {
-    const status=await api('GET',authPath);
+    const status=await authRequest('GET');
     if(!status.allowed) { setupLogin(); return; }
     setupAccess(status.enabled);
     $('login-shell').hidden=true;
     $('panel-shell').hidden=false;
     initializePanel();
   } catch(e) {
-    $('login-message').textContent=e.message;
-    $('login-retry').hidden=false;
-    $('login-retry').onclick=()=>location.reload();
+    message.textContent=transportFailed(e) ?
+      'Не удалось получить состояние доступа. Проверьте подключение к устройству.' : e.message;
+    retry.hidden=false;
+    retry.onclick=startPanel;
   }
 }
 startPanel();
@@ -706,7 +735,10 @@ const stateNames = {
   audiotesting: 'тест аудио', fatalerror: 'ошибка'
 };
 
+let statusLoading=false;
 async function loadStatus() {
+  if(statusLoading || authInProgress) return;
+  statusLoading=true;
   try {
     const s = await api('GET', '/api/v1/status');
     setConn(true, 'на связи');
@@ -750,6 +782,8 @@ async function loadStatus() {
     }
   } catch (e) {
     setConn(false, 'нет связи');
+  } finally {
+    statusLoading=false;
   }
 }
 
@@ -1983,12 +2017,12 @@ document.querySelectorAll('nav button').forEach((button) => {
   });
 });
 
-loadStatus();
-loadTimers();
-loadWakeWord();
-loadHa();
-loadStations();
-loadWeather();
+async function loadDeviceTab() {
+  await loadStatus();
+  await loadTimers();
+  await loadWakeWord();
+}
+loadDeviceTab();
 setInterval(() => { if (activeTab === 'device' && !document.hidden && !$('ota-file').disabled) loadStatus(); }, 5000);
 setInterval(() => { if (activeTab === 'radio' && !document.hidden) loadPlayback(); }, 3000);
 const eventLabels = {
