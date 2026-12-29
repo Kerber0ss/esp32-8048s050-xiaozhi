@@ -22,20 +22,29 @@ extern "C" {
 namespace panel::auth {
 namespace {
 constexpr char kNamespace[] = "panel_auth";
-constexpr char kKey[] = "access_v1";
+constexpr char kKey[] = "access_v2";
+constexpr char kLegacyKey[] = "access_v1";
 constexpr int64_t kSecond = 1000000;
 constexpr int64_t kResultLifetime = 30 * kSecond;
 constexpr size_t kLength = 26;
+constexpr size_t kMinPassword = 8;
+constexpr size_t kMaxPassword = 128;
 constexpr UBaseType_t kWorkerPriority = tskIDLE_PRIORITY + 1;
 using Digest = std::array<uint8_t, 32>;
 static_assert(sizeof(cf_sha256_context) <= sizeof(cf_chash_ctx));
 static_assert(CF_SHA256_BLOCKSZ <= CF_CHASH_MAXBLK && CF_SHA256_HASHSZ <= CF_MAXHASH);
 struct Credential {
+    std::array<uint8_t, kMaxPassword> password{};
+    uint8_t password_size = 0;
+    Digest recovery{};
+};
+static_assert(sizeof(Credential) == kMaxPassword + 1 + 32);
+struct LegacyCredential {
     std::array<uint8_t, 16> salt{};
     Digest password{};
     Digest recovery{};
 };
-static_assert(sizeof(Credential) == 80);
+static_assert(sizeof(LegacyCredential) == 80);
 
 struct Session {
     std::string token;
@@ -43,6 +52,8 @@ struct Session {
 };
 Mode mode = Mode::StorageError;
 Credential saved{};
+LegacyCredential legacy_saved{};
+bool legacy = false;
 std::array<Session, 4> sessions;
 unsigned failures = 0;
 int64_t blocked_until = 0;
@@ -71,9 +82,14 @@ bool HashCode(std::string_view in, Digest& out) {
            written == out.size();
 }
 
-void Derive(std::string_view password, const Credential& record, Digest& out) {
+bool MatchPassword(std::string_view password, const Credential& record) {
+    return password.size() == record.password_size &&
+           mbedtls_ct_memcmp(password.data(), record.password.data(), password.size()) == 0;
+}
+
+void DeriveLegacy(std::string_view password, const LegacyCredential& record, Digest& out) {
     constexpr uint32_t kIterations = 600000;
-    // Keep the PBKDF2 parameters compatible with access_v1.
+    // Only used to verify and migrate old access_v1 records.
     cf_pbkdf2_hmac(reinterpret_cast<const uint8_t*>(password.data()), password.size(),
                    record.salt.data(), record.salt.size(), kIterations, out.data(), out.size(),
                    &cf_sha256);
@@ -85,31 +101,48 @@ struct Job {
     Action action;
     std::string current, password, ticket, recovery;
     Credential record;
+    bool has_legacy = false;
+    bool migrate = false;
+    LegacyCredential legacy_record;
     int64_t completed = 0;
     std::atomic<Result> result{Result::Pending};
+
+    void SetPassword(std::string_view value) {
+        record.password = {};
+        record.password_size = static_cast<uint8_t>(value.size());
+        std::copy(value.begin(), value.end(), record.password.begin());
+    }
 
     Result Run() {
         if (psa_crypto_init() != PSA_SUCCESS)
             return Result::Unavailable;
         if (action != Action::Enable) {
-            Digest actual;
-            bool recover = action == Action::Recover;
-            if (recover) {
+            if (action == Action::Recover) {
+                Digest actual;
                 if (!HashCode(current, actual))
                     return Result::Unavailable;
-            } else {
-                Derive(current, record, actual);
-            }
-            const auto& expected = recover ? record.recovery : record.password;
-            if (mbedtls_ct_memcmp(actual.data(), expected.data(), actual.size()) != 0)
+                if (mbedtls_ct_memcmp(actual.data(), record.recovery.data(), actual.size()) != 0)
+                    return Result::Invalid;
+            } else if (has_legacy) {
+                Digest actual;
+                DeriveLegacy(current, legacy_record, actual);
+                if (mbedtls_ct_memcmp(actual.data(), legacy_record.password.data(),
+                                      actual.size()) != 0)
+                    return Result::Invalid;
+                if (action == Action::Login) {
+                    SetPassword(current);
+                    record.recovery = legacy_record.recovery;
+                    migrate = true;
+                }
+            } else if (!MatchPassword(current, record)) {
                 return Result::Invalid;
+            }
         }
         if (action != Action::Login && action != Action::Disable) {
-            esp_fill_random(record.salt.data(), record.salt.size());
             recovery = Generate();
             if (!HashCode(recovery, record.recovery))
                 return Result::Unavailable;
-            Derive(password, record, record.password);
+            SetPassword(password);
         }
         return Result::Success;
     }
@@ -140,15 +173,29 @@ bool Store(const Credential* value) {
         return false;
     auto err =
         value ? nvs_set_blob(handle, kKey, value, sizeof(*value)) : nvs_erase_key(handle, kKey);
+    if (!value && err == ESP_ERR_NVS_NOT_FOUND)
+        err = ESP_OK;
+    if (err == ESP_OK) {
+        auto legacy_err = nvs_erase_key(handle, kLegacyKey);
+        if (legacy_err != ESP_OK && legacy_err != ESP_ERR_NVS_NOT_FOUND)
+            err = legacy_err;
+    }
     if (err == ESP_OK)
         err = nvs_commit(handle);
     nvs_close(handle);
     sessions = {};
     mode = Mode::StorageError;
+    saved = {};
+    legacy_saved = {};
+    legacy = false;
     if (err != ESP_OK)
         return false;
-    saved = value ? *value : Credential{};
-    mode = value ? Mode::Protected : Mode::Open;
+    if (value) {
+        saved = *value;
+        mode = Mode::Protected;
+    } else {
+        mode = Mode::Open;
+    }
     return true;
 }
 
@@ -170,10 +217,11 @@ Result ApplyResult(const Job& done, Result result, Reply& reply) {
     failures = 0;
     if (done.action == Action::Disable)
         return Store(nullptr) ? Result::Success : Result::Unavailable;
-    if (done.action != Action::Login) {
+    if (done.action != Action::Login || done.migrate) {
         if (!Store(&done.record))
             return Result::Unavailable;
-        reply.recovery = done.recovery;
+        if (done.action != Action::Login)
+            reply.recovery = done.recovery;
     }
     auto slot = std::min_element(sessions.begin(), sessions.end(),
                                  [](auto& a, auto& b) { return a.expires < b.expires; });
@@ -187,18 +235,39 @@ Mode GetMode() {
     if (mode != Mode::StorageError)
         return mode;
     nvs_handle_t handle;
-    auto err = nvs_open(kNamespace, NVS_READONLY, &handle);
+    if (nvs_open(kNamespace, NVS_READONLY, &handle) != ESP_OK)
+        return mode;
+    Credential loaded{};
+    size_t length = sizeof(loaded);
+    auto err = nvs_get_blob(handle, kKey, &loaded, &length);
     if (err == ESP_OK) {
-        size_t length = sizeof(saved);
-        err = nvs_get_blob(handle, kKey, &saved, &length);
         nvs_close(handle);
-        if (err == ESP_OK && length != sizeof(saved))
-            return Mode::StorageError;
+        if (length == sizeof(loaded) && loaded.password_size >= kMinPassword &&
+            loaded.password_size <= kMaxPassword) {
+            saved = loaded;
+            legacy = false;
+            mode = Mode::Protected;
+        }
+        return mode;
     }
-    if (err == ESP_ERR_NVS_NOT_FOUND)
+    if (err != ESP_ERR_NVS_NOT_FOUND) {
+        nvs_close(handle);
+        return mode;
+    }
+    LegacyCredential legacy_loaded{};
+    size_t legacy_length = sizeof(legacy_loaded);
+    err = nvs_get_blob(handle, kLegacyKey, &legacy_loaded, &legacy_length);
+    nvs_close(handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        saved = {};
+        legacy_saved = {};
+        legacy = false;
         mode = Mode::Open;
-    else if (err == ESP_OK)
+    } else if (err == ESP_OK && legacy_length == sizeof(legacy_loaded)) {
+        legacy_saved = legacy_loaded;
+        legacy = true;
         mode = Mode::Protected;
+    }
     return mode;
 }
 
@@ -225,13 +294,18 @@ Result Begin(Action action, std::string_view current, std::string_view password,
         return Result::Limited;
     if (GetMode() == Mode::StorageError || (mode == Mode::Open) != (action == Action::Enable))
         return Result::Unavailable;
-    if (current.size() > 128 || password.size() > 128 ||
-        (action != Action::Login && action != Action::Disable && password.size() < 8))
+    if (current.size() > kMaxPassword || password.size() > kMaxPassword ||
+        (action != Action::Login && action != Action::Disable && password.size() < kMinPassword))
         return Result::Invalid;
     job.reset(new (std::nothrow) Job);
     if (!job)
         return Result::Unavailable;
     job->record = saved;
+    job->has_legacy = legacy;
+    if (legacy) {
+        job->legacy_record = legacy_saved;
+        job->record.recovery = legacy_saved.recovery;
+    }
     job->action = action;
     job->current = current;
     job->password = password;

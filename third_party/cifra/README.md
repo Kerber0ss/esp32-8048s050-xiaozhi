@@ -2,7 +2,7 @@
 
 These files are the SHA-256, HMAC and PBKDF2 subset of [Cifra](https://github.com/ctz/cifra/tree/90f763141b7930609f1888e118064df4e836ecc8), at commit `90f763141b7930609f1888e118064df4e836ecc8`. The upstream CC0 dedication is in `COPYING`.
 
-The panel uses this implementation for PBKDF2-HMAC-SHA256 with the existing 600,000 iterations, salt and digest sizes. Other firmware security operations still use ESP-IDF Mbed TLS.
+The panel uses this implementation only to verify and migrate legacy `access_v1` records with PBKDF2-HMAC-SHA256 (600,000 iterations, existing salt and digest sizes). New panel passwords are stored as plaintext in `access_v2`; other firmware security operations still use ESP-IDF Mbed TLS.
 
 The local changes use Cifra's existing `mem_clean` to clear PBKDF2 and HMAC temporary state and SHA-256 finalization state. The PBKDF2 block function is kept in a separate stack frame, and the tiny assertion undefines any assertion already provided by libc.
 

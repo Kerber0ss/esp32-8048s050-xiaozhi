@@ -15,7 +15,7 @@ struct Reply {
 };
 
 // All request methods run on the single HTTP server task. Stop clears state
-// only after that task exits. Derivation runs separately at low priority.
+// only after that task exits. Verification runs separately at low priority.
 Mode GetMode();
 bool Allow(std::string_view cookie);
 Result Begin(Action action, std::string_view current, std::string_view password, Reply& reply);
