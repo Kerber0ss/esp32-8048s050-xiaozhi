@@ -528,11 +528,28 @@ async function api(method, path, body, signal) {
 
 const authPath='/api/v1/auth';
 let authInProgress=false;
-async function authRequest(method,body) {
+async function authRequest(method,body,wait=15000) {
   const controller=new AbortController();
-  const timeout=setTimeout(()=>controller.abort(),15000);
+  const timeout=setTimeout(()=>controller.abort(),wait);
   try { return await api(method,authPath,body,controller.signal); }
   finally { clearTimeout(timeout); }
+}
+const transportFailed=e=>e.name==='AbortError' || e instanceof TypeError;
+async function finishAuthentication(ticket,message) {
+  const deadline=performance.now()+180000;
+  message.textContent='Устройство проверяет данные…';
+  while(performance.now()<deadline) {
+    await new Promise(resolve=>setTimeout(resolve,1250));
+    try {
+      const result=await authRequest('POST',{action:'finish',ticket},6500);
+      if(!result.pending) return result;
+      message.textContent='Устройство проверяет данные…';
+    } catch(e) {
+      if(!transportFailed(e)) throw e;
+      message.textContent='Связь прервалась. Повторяю запрос результата…';
+    }
+  }
+  throw new Error('Устройство не вернуло результат за три минуты.');
 }
 window.addEventListener('pageshow',e=>{ if(e.persisted) location.reload(); });
 async function authenticate(action,current,password,message,form) {
@@ -544,18 +561,9 @@ async function authenticate(action,current,password,message,form) {
   }
   fields.disabled=authInProgress=true;
   message.textContent='Отправляю запрос на устройство…';
-  let phase='Не получен ответ на запрос.';
   try {
     let result=await authRequest('POST',{action,current,password});
-    const ticket=result.ticket;
-    const deadline=performance.now()+180000;
-    while(result.pending) {
-      message.textContent='Устройство проверяет данные…';
-      phase='Связь прервалась во время проверки.';
-      if(performance.now()>=deadline) throw new Error('Устройство не завершило проверку за три минуты.');
-      await new Promise(resolve=>setTimeout(resolve,750));
-      result=await authRequest('POST',{action:'finish',ticket});
-    }
+    if(result.pending) result=await finishAuthentication(result.ticket,message);
     if(!result.ok) throw new Error('Не удалось сохранить настройки');
     form.reset();
     if(result.recovery) {
@@ -566,8 +574,8 @@ async function authenticate(action,current,password,message,form) {
       dialog.showModal();
     } else location.reload();
   } catch(e) {
-    message.textContent=e.name==='AbortError' || e instanceof TypeError ?
-      phase+' Обновите страницу, чтобы проверить состояние доступа.' : e.message;
+    message.textContent=transportFailed(e) ?
+      'Не получен ответ на запрос. Обновите страницу, чтобы проверить состояние доступа.' : e.message;
     fields.disabled=authInProgress=false;
   }
 }
@@ -631,7 +639,7 @@ async function startPanel() {
     $('panel-shell').hidden=false;
     initializePanel();
   } catch(e) {
-    message.textContent=e.name==='AbortError' || e instanceof TypeError ?
+    message.textContent=transportFailed(e) ?
       'Не удалось получить состояние доступа. Проверьте подключение к устройству.' : e.message;
     retry.hidden=false;
     retry.onclick=startPanel;

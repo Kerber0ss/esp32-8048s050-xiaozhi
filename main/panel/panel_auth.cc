@@ -22,6 +22,7 @@ namespace {
 constexpr char kNamespace[] = "panel_auth";
 constexpr char kKey[] = "access_v1";
 constexpr int64_t kSecond = 1000000;
+constexpr int64_t kResultLifetime = 30 * kSecond;
 constexpr size_t kLength = 26;
 using Digest = std::array<uint8_t, 32>;
 struct Credential {
@@ -112,6 +113,14 @@ struct Job {
 };
 std::unique_ptr<Job> job;
 
+struct Completion {
+    std::string ticket;
+    Reply reply;
+    Result result = Result::Invalid;
+    int64_t expires = 0;
+};
+Completion completion;
+
 void Worker(void* arg) {
     auto* task = static_cast<Job*>(arg);
     Result result = task->Run();
@@ -151,6 +160,24 @@ Result Complete() {
     }
     return result;
 }
+
+Result ApplyResult(const Job& done, Result result, Reply& reply) {
+    if (result != Result::Success)
+        return result;
+    failures = 0;
+    if (done.action == Action::Disable)
+        return Store(nullptr) ? Result::Success : Result::Unavailable;
+    if (done.action != Action::Login) {
+        if (!Store(&done.record))
+            return Result::Unavailable;
+        reply.recovery = done.recovery;
+    }
+    auto slot = std::min_element(sessions.begin(), sessions.end(),
+                                 [](auto& a, auto& b) { return a.expires < b.expires; });
+    reply.cookie = Generate();
+    *slot = {reply.cookie, esp_timer_get_time() + 8 * 3600 * kSecond};
+    return Result::Success;
+}
 }  // namespace
 
 Mode GetMode() {
@@ -186,7 +213,7 @@ Result Begin(Action action, std::string_view current, std::string_view password,
     if (job) {
         if (job->result.load() == Result::Pending)
             return Result::Busy;
-        if (!job->ticket.empty() && now - job->completed < 15 * kSecond)
+        if (!job->ticket.empty() && now - job->completed < kResultLifetime)
             return Result::Busy;
         Complete();
         job.reset();
@@ -210,37 +237,41 @@ Result Begin(Action action, std::string_view current, std::string_view password,
         job.reset();
         return Result::Unavailable;
     }
+    completion = {};
     reply.ticket = job->ticket;
     return Result::Pending;
 }
 
 Result Finish(std::string_view ticket, Reply& reply) {
-    if (!job || !Equal(ticket, job->ticket))
+    const auto now = esp_timer_get_time();
+    if (completion.expires <= now)
+        completion = {};
+    if (!job || !Equal(ticket, job->ticket)) {
+        if (Equal(ticket, completion.ticket)) {
+            reply = completion.reply;
+            return completion.result;
+        }
         return Result::Invalid;
+    }
     if (job->result.load() == Result::Pending)
         return Result::Pending;
-    auto result = Complete();
+    const auto result = Complete();
     auto done = std::move(job);
-    if (esp_timer_get_time() - done->completed >= 15 * kSecond)
+    if (now - done->completed >= kResultLifetime)
         return Result::Unavailable;
-    if (result != Result::Success)
-        return result;
-    failures = 0;
-    if (done->action == Action::Disable)
-        return Store(nullptr) ? Result::Success : Result::Unavailable;
-    if (done->action != Action::Login) {
-        if (!Store(&done->record))
-            return Result::Unavailable;
-        reply.recovery = done->recovery;
-    }
-    auto slot = std::min_element(sessions.begin(), sessions.end(),
-                                 [](auto& a, auto& b) { return a.expires < b.expires; });
-    reply.cookie = Generate();
-    *slot = {reply.cookie, esp_timer_get_time() + 8 * 3600 * kSecond};
-    return Result::Success;
+    Reply completed_reply;
+    const auto finished = ApplyResult(*done, result, completed_reply);
+    // A lost response can be fetched again using the same ticket. Never
+    // repeat the credential update, rate limit accounting or session creation.
+    completion = {std::move(done->ticket), std::move(completed_reply), finished,
+                  done->completed + kResultLifetime};
+    reply = completion.reply;
+    return finished;
 }
 
 void Logout(std::string_view cookie) {
+    if (Equal(cookie, completion.reply.cookie))
+        completion = {};
     for (auto& s : sessions)
         if (Equal(s.token, cookie))
             s = {};
@@ -248,6 +279,7 @@ void Logout(std::string_view cookie) {
 
 void ClearSessions() {
     sessions = {};
+    completion = {};
     if (job)
         job->ticket.clear();
 }

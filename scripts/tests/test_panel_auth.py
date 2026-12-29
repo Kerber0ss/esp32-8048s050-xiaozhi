@@ -81,7 +81,8 @@ Reply run(Action action,std::string current,std::string pass,Result want=Result:
     assert(Finish("wrong",r)==Result::Invalid);
     assert(Finish(start.ticket,r)==want);
     Reply second;
-    assert(Finish(start.ticket,second)==Result::Invalid);
+    assert(Finish(start.ticket,second)==want);
+    assert(second.cookie==r.cookie && second.recovery==r.recovery);
     return r;
 }
 int main(){
@@ -101,8 +102,16 @@ int main(){
     run(Action::Login,"wrong password","",Result::Invalid);
     auto b=run(Action::Login,"test password","");
     assert(Allow(b.cookie));
+    const auto logged_out_ticket=completion.ticket;
     Logout(b.cookie);
     assert(!Allow(b.cookie));
+    assert(Finish(logged_out_ticket,r)==Result::Invalid);
+    Reply login;
+    assert(Begin(Action::Login,"test password","",login)==Result::Pending);
+    worker(args);
+    assert(Finish(login.ticket,r)==Result::Success);
+    now+=30LL*1000000;
+    assert(Finish(login.ticket,r)==Result::Invalid);
     auto c=run(Action::Change,"test password","new password");
     assert(Allow(c.cookie) && c.recovery!=a.recovery);
     run(Action::Recover,a.recovery,"invalidated",Result::Invalid);
