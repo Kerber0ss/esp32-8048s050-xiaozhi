@@ -393,6 +393,7 @@ idf_component_register(SRCS ${SOURCES}
 # dialect; pin the baseline so main/ does not depend on it.
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     include("${PROJECT_DIR}/scripts/gzip_page.cmake")
+    embed_gzip_page(${COMPONENT_LIB} "${CMAKE_CURRENT_SOURCE_DIR}/panel/panel_bootstrap.html")
     embed_gzip_page(${COMPONENT_LIB} "${CMAKE_CURRENT_SOURCE_DIR}/panel/panel_ui.html"
                     "${CMAKE_CURRENT_SOURCE_DIR}/panel/ha_icons.inc")
     target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++23>)
