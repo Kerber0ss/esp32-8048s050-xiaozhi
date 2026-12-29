@@ -211,6 +211,22 @@ void SuntonAudioCodec::DrainReference() {
     }
 }
 
+void SuntonAudioCodec::DiscardStaleCapture() {
+    // The I2S RX DMA keeps running while AudioInputTask is paused (for
+    // example between wake-word detection and the opened voice channel).
+    // Drop the stale blocks so the next read starts at the live edge and the
+    // reference timeline is anchored to fresh microphone audio.
+    read_buffer_.resize(kReferenceSamples);
+    for (int i = 0; i < AUDIO_CODEC_DMA_DESC_NUM; ++i) {
+        size_t discarded = 0;
+        const esp_err_t result = i2s_channel_read(
+            rx_handle_, read_buffer_.data(), kReferenceSamples * sizeof(int32_t), &discarded, 0);
+        if (result != ESP_OK || discarded == 0) {
+            break;
+        }
+    }
+}
+
 int16_t SuntonAudioCodec::ReferenceAt(int64_t timestamp_us) const {
     for (const auto& block : reference_history_) {
         const int64_t offset_us = timestamp_us - (block.end_us - 10000);
@@ -229,6 +245,14 @@ int SuntonAudioCodec::Read(int16_t* dest, int samples) {
     }
 #if CONFIG_SUNTON_EXPERIMENTAL_AEC
     samples /= input_channels_;
+    const int64_t read_start_us = esp_timer_get_time();
+    if (capture_end_us_ == 0 || last_read_us_ == 0 ||
+        read_start_us - last_read_us_ > kCaptureRestartGapUs ||
+        read_start_us - capture_end_us_ > kCaptureRestartGapUs) {
+        DiscardStaleCapture();
+        delayed_capture_.fill(0);
+        capture_end_us_ = 0;
+    }
 #endif
     read_buffer_.resize(samples);
     size_t bytes_read = 0;
@@ -239,15 +263,30 @@ int SuntonAudioCodec::Read(int16_t* dest, int samples) {
         return 0;
     }
     const int count = static_cast<int>(bytes_read / sizeof(int32_t));
+    if (count <= 0) {
+        return 0;
+    }
 #if CONFIG_SUNTON_EXPERIMENTAL_AEC
     // Delay the microphone by two DMA blocks so the corresponding TX block
-    // has completed. Read completion estimates capture time on this prototype.
+    // has completed. The capture timestamp must stay sample-continuous:
+    // taking it from the task wake-up time adds scheduling jitter between
+    // blocks and destroys the AEC reference alignment, especially while
+    // Wi-Fi is busy. Anchor once on a live block and advance by sample count.
     const int64_t now_us = esp_timer_get_time();
     const int64_t duration_us = count * 1000000LL / input_sample_rate_;
-    if (capture_end_us_ == 0 || now_us - capture_end_us_ > duration_us + 10000) {
-        delayed_capture_.fill(0);
+    if (capture_end_us_ == 0) {
+        capture_end_us_ = now_us;
+    } else {
+        capture_end_us_ += duration_us;
+        if (now_us - capture_end_us_ > kCaptureRestartGapUs) {
+            // We fell behind the live edge long enough for the DMA ring to
+            // drop blocks: discard the stale tail and re-anchor.
+            DiscardStaleCapture();
+            delayed_capture_.fill(0);
+            capture_end_us_ = now_us;
+        }
     }
-    capture_end_us_ = now_us;
+    last_read_us_ = now_us;
     DrainReference();
     const bool aec_enabled = Application::GetInstance().GetAecMode() == kAecOnDeviceSide;
 #endif
